@@ -1,0 +1,10 @@
+/lib/
+/bin/
+/.crystal/
+/.shards/
+/shard.lock
+*.pem
+*.key
+*.crt
+*.dwarf
+.DS_Store

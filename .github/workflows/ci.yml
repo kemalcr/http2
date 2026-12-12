@@ -1,0 +1,32 @@
+name: CI
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        crystal: ["1.19.0", latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: crystal-lang/install-crystal@v1
+        with:
+          crystal: ${{ matrix.crystal }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: shards install
+      - run: crystal tool format --check src spec examples
+        if: matrix.crystal == 'latest'
+      - run: crystal build examples/server.cr --no-codegen
+      - run: crystal spec
+      - run: SPEC_PARALLEL=1 crystal spec
+        if: matrix.crystal == 'latest'
