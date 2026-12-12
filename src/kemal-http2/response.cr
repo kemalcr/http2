@@ -12,16 +12,14 @@ module Kemal::HTTP2
 
     def initialize(@stream : Stream, @head : Bool)
       super(IO::Memory.new(0), "HTTP/2.0")
-      body = Body.new(@io, @stream, @head)
-      body.response = self
-      @output = @original_output = body
+      install_body
     end
 
     # An explicit flush can precede the first DATA. Keep internal IO
     # buffer flushes (e.g. changing sync mode) from committing headers.
     def flush : Nil
       super
-      @original_output.as(Body).flush_headers unless @head || closed?
+      body_output.flush_headers unless @head || closed?
     end
 
     def upgrade(&block : IO ->) : Nil
@@ -41,7 +39,7 @@ module Kemal::HTTP2
       # also covers respond_with_status and writes bypassing the buffer.
       if status.informational?
         Kemal::Log.warn { "Invalid final HTTP/2 status #{status_code}" }
-        @original_output.as(Body).discard_body
+        body_output.discard_body
         headers.clear
         self.status_code = 500
         self.content_length = 0
@@ -50,8 +48,8 @@ module Kemal::HTTP2
       # discards that buffer. HEAD and 304 may describe a representation.
       headers.delete("Content-Length") if status.no_content? || status.reset_content?
       fields = fields_for(status_code.to_s, headers)
-      @wrote_headers = true
-      @stream.submit(fields, @original_output.as(Body).bodyless? || headers["Content-Length"]?.try(&.to_i64?) == 0)
+      mark_headers_written
+      @stream.submit(fields, body_output.bodyless? || headers["Content-Length"]?.try(&.to_i64?) == 0)
     end
 
     private def fields_for(code, headers, *, interim = false)
@@ -117,3 +115,5 @@ module Kemal::HTTP2
     end
   end
 end
+
+require "./compat/response"

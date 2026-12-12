@@ -16,6 +16,15 @@ module Kemal::HTTP2
     # Setting our own list also explicitly negotiates HTTP/1.1 when offered.
     private ALPN = "\x02h2\x08http/1.1"
 
+    def self.validate(tls : OpenSSL::SSL::Context::Server) : Nil
+      {% if LibSSL::Options.has_constant?(:ENABLE_KTLS) %}
+        ktls = LibSSL::Options::ENABLE_KTLS
+        if ktls.value != 0 && tls.options.includes?(ktls)
+          raise ArgumentError.new("kemal-http2 requires userspace TLS")
+        end
+      {% end %}
+    end
+
     def self.configure(tls : OpenSSL::SSL::Context::Server)
       # RFC 9113 §9.2. Apply to the dedicated listener before ALPN. Only
       # add restrictions so a TLS 1.3-only context stays TLS 1.3-only.

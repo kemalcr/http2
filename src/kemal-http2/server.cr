@@ -187,11 +187,7 @@ module Kemal::HTTP2
         @handshakes.delete(raw) if raw
         @fallback[Fiber.current] = Fallback.new(io, raw || io)
       end
-      {% if compare_versions(Crystal::VERSION, "1.22.0") < 0 %}
-        @processor.process(io, io)
-      {% else %}
-        @processor.process(io)
-      {% end %}
+      process_fallback(io)
     rescue ex : IO::Error | OpenSSL::SSL::Error
       Kemal::Log.debug(exception: ex) { "Connection ended" }
     ensure
@@ -281,15 +277,7 @@ module Kemal::HTTP2
         stream.reset
       end
     end
-
-    private def context_for(request, response, remote, local)
-      {% if compare_versions(Crystal::VERSION, "1.22.0") < 0 %}
-        request.remote_address = remote
-        request.local_address = local
-        HTTP::Server::Context.new(request, response)
-      {% else %}
-        HTTP::Server::Context.new(request, response, remote_address: remote, local_address: local)
-      {% end %}
-    end
   end
 end
+
+require "./compat/request_processor"
