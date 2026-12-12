@@ -1,5 +1,5 @@
 // Optional local interoperability check using Go's net/http implementation.
-// Run with script/local-server bench/server.cr go run spec/interop.go.
+// Run with script/local-server spec/support/interop_server.cr go run spec/interop.go.
 package main
 
 import (
@@ -12,9 +12,51 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptrace"
+	"net/textproto"
 	"os"
 	"time"
 )
+
+func checkResponses(client *http.Client, url string) error {
+	for _, path := range []string{"/hints", "/invalid-final/101", "/invalid-final/103"} {
+		req, err := http.NewRequest(http.MethodGet, url+path, nil)
+		if err != nil {
+			return err
+		}
+		hints := 0
+		trace := &httptrace.ClientTrace{Got1xxResponse: func(code int, h textproto.MIMEHeader) error {
+			if path != "/hints" || code != 103 || hints >= 2 {
+				return fmt.Errorf("%s: unexpected informational status %d", path, code)
+			}
+			want := []string{"</one.css>; rel=preload", "</two.css>; rel=preload"}[hints]
+			if h.Get("Link") != want || h.Get("Content-Length") != "" || h.Get("X-Final") != "" {
+				return fmt.Errorf("%s: unexpected hints %v", path, h)
+			}
+			hints++
+			return nil
+		}}
+		res, err := client.Do(req.WithContext(httptrace.WithClientTrace(req.Context(), trace)))
+		if err != nil {
+			return err
+		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil {
+			return err
+		}
+		if res.ProtoMajor != 2 {
+			return fmt.Errorf("%s: expected HTTP/2", path)
+		}
+		if path == "/hints" {
+			if hints != 2 || res.StatusCode != 201 || res.Header.Get("X-Final") != "blue  sky" || res.Header.Get("Link") != "" || string(body) != "ready" {
+				return fmt.Errorf("unexpected final response after %d hints: %s %v", hints, res.Status, res.Header)
+			}
+		} else if res.StatusCode != 500 || len(body) != 0 || res.Header.Get("X-Discard") != "" {
+			return fmt.Errorf("%s: unexpected fallback %s", path, res.Status)
+		}
+	}
+	return nil
+}
 
 func exercise(url string, roots *x509.CertPool, version uint16) error {
 	transport := &http.Transport{
@@ -59,7 +101,10 @@ func exercise(url string, roots *x509.CertPool, version uint16) error {
 			return fmt.Errorf("connection was not reused for exchange %d", i)
 		}
 	}
-	fmt.Printf("Go net/http %s passed fixed, expect-continue and trailing-header uploads on one HTTP/2 connection\n", tls.VersionName(version))
+	if err := checkResponses(client, url); err != nil {
+		return err
+	}
+	fmt.Printf("Go net/http %s passed uploads, 100 Continue, trailers, 103 Early Hints and final status checks\n", tls.VersionName(version))
 	return nil
 }
 

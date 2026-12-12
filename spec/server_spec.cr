@@ -1,6 +1,7 @@
 require "spec"
 require "digest/sha256"
 require "../src/kemal-http2"
+require "./support/interop_routes"
 
 {% if !flag?(:without_mt) && compare_versions(Crystal::VERSION, "1.21.0") >= 0 %}
   Fiber::ExecutionContext.default.resize(4) if ENV["SPEC_PARALLEL"]?
@@ -18,12 +19,6 @@ end
 
 post "/echo" do |env|
   env.request.body.try &.gets_to_end
-end
-
-post "/copy" do |env|
-  env.response.content_type = "application/octet-stream"
-  IO.copy(env.request.body.not_nil!, env.response)
-  ""
 end
 
 post "/early" do |env|

@@ -1,4 +1,12 @@
 module Kemal::HTTP2
+  # Send a 103 without committing the final response. A route shared with
+  # HTTP/1.1 can continue normally when hints are unavailable.
+  def self.early_hints(context : HTTP::Server::Context, headers : HTTP::Headers) : Bool
+    response = context.response
+    return false unless response.is_a?(Response)
+    response.early_hints(headers)
+  end
+
   class Response < HTTP::Server::Response
     private CONNECTION_FIELDS = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te"}
 
@@ -21,21 +29,42 @@ module Kemal::HTTP2
     end
 
     # :nodoc:
+    def early_hints(headers : HTTP::Headers) : Bool
+      return false if wrote_headers? || closed?
+      @stream.submit(fields_for("103", headers, interim: true), final: false, interim: true)
+      true
+    end
+
+    # :nodoc:
     def write_headers
+      # A route cannot finish with a 1xx, including HTTP/1-only 101. This
+      # also covers respond_with_status and writes bypassing the buffer.
+      if status.informational?
+        Kemal::Log.warn { "Invalid final HTTP/2 status #{status_code}" }
+        @original_output.as(Body).discard_body
+        headers.clear
+        self.status_code = 500
+        self.content_length = 0
+      end
       # The stdlib infers a length from the output buffer on close. A 205
       # discards that buffer. HEAD and 304 may describe a representation.
       headers.delete("Content-Length") if status.no_content? || status.reset_content?
-      fields = [{":status", status_code.to_s}]
+      fields = fields_for(status_code.to_s, headers)
+      @wrote_headers = true
+      @stream.submit(fields, @original_output.as(Body).bodyless? || headers["Content-Length"]?.try(&.to_i64?) == 0)
+    end
+
+    private def fields_for(code, headers, *, interim = false)
+      fields = [{":status", code}]
       nominated = headers["Connection"]?.try &.downcase.split(',').map(&.strip)
       headers.each do |name, values|
         name = name.downcase
         next if name.starts_with?(':') || CONNECTION_FIELDS.includes?(name)
         next if nominated.try &.includes?(name)
-        values.each { |value| fields << {name, value} }
+        next if interim && name == "content-length"
+        values.each { |value| fields << {name, value.strip(" \t")} }
       end
-
-      @wrote_headers = true
-      @stream.submit(fields, @original_output.as(Body).bodyless? || headers["Content-Length"]?.try(&.to_i64?) == 0)
+      fields
     end
 
     # Retain stdlib buffering, cookie handling and reset. Only a single
@@ -45,7 +74,7 @@ module Kemal::HTTP2
       @finished = false
       @written = 0_i64
 
-      def initialize(io, @stream : Stream, @head : Bool)
+      def initialize(io, @stream : Stream, @discard_body : Bool)
         super(io)
       end
 
@@ -53,9 +82,13 @@ module Kemal::HTTP2
         ensure_headers_written
       end
 
+      def discard_body
+        @discard_body = true
+      end
+
       def bodyless? : Bool
         status = response.status
-        @head || status.no_content? || status.reset_content? || status.not_modified?
+        @discard_body || status.no_content? || status.reset_content? || status.not_modified?
       end
 
       private def unbuffered_write(slice : Bytes) : Nil

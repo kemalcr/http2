@@ -117,6 +117,50 @@ try {
   }
   console.log("Header and trailer limits preserve the session");
 
+  const authority = { ":authority": "EXAMPLE.org:443", host: "example.org" };
+  const normalized = await h2("/hello/target?q=ok", "GET", undefined, undefined, authority);
+  assert.equal(normalized.data, "target ok EXAMPLE.org:443");
+  const mismatch = session.request({ ":path": "/", ":authority": "example.org", host: "other.example.org" });
+  mismatch.resume();
+  const [hostError] = await once(mismatch, "error");
+  assert.equal(hostError.code, "ERR_HTTP2_STREAM_ERROR");
+  assert.equal(mismatch.rstCode, constants.NGHTTP2_PROTOCOL_ERROR);
+  assert.equal((await h2("/")).data, "HTTP/2.0");
+  console.log("Authority comparison preserves the session");
+
+  // 103 has its own headers and does not commit the final response.
+  const hints = [];
+  const hinted = session.request({ ":path": "/hints" });
+  hinted.on("headers", fields => {
+    assert.equal(fields[":status"], 103);
+    for (const name of ["content-length", "connection", "x-local", "x-final"]) {
+      assert.equal(fields[name], undefined);
+    }
+    hints.push(fields.link);
+  });
+  const [finalHeaders] = await once(hinted, "response");
+  assert.deepEqual(hints, ["</one.css>; rel=preload", "</two.css>; rel=preload"]);
+  assert.equal(finalHeaders[":status"], 201);
+  assert.equal(finalHeaders["x-final"], "blue  sky");
+  assert.equal(finalHeaders.link, undefined);
+  let hintedBody = "";
+  for await (const chunk of hinted) hintedBody += chunk;
+  assert.equal(hintedBody, "ready");
+  assert.equal((await h1("/hints")).data, "ready");
+
+  for (const status of [100, 101, 103]) {
+    const bad = session.request({ ":path": "/invalid-final/" + status });
+    bad.on("headers", () => assert.fail("Unexpected interim response"));
+    const [fields] = await once(bad, "response");
+    assert.equal(fields[":status"], 500);
+    assert.equal(fields["x-discard"], undefined);
+    assert.equal(fields["content-length"], "0");
+    for await (const chunk of bad) assert.fail("Unexpected body of " + chunk.length + " bytes");
+    assert.equal(bad.rstCode, 0);
+  }
+  assert.equal((await h2("/")).data, "HTTP/2.0");
+  console.log("Early Hints, field whitespace and final status handling passed");
+
   const noContent = await h2("/no-content");
   assert.equal(noContent.status, 204);
   assert.equal(noContent.headers["content-length"], undefined);

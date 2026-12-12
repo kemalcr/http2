@@ -7,6 +7,30 @@ module Kemal::HTTP2
       "HTTP/2.0"
     end
 
+    # RFC 9113 §8.3.1. Most clients send just :authority. Only parse
+    # authorities when the client supplied two different spellings.
+    def self.authority_matches?(stream : Stream) : Bool
+      return true unless authority = stream.authority
+      return true unless host = stream.headers["Host"]?
+      return true if authority == host
+      target = normalize_authority(authority, stream.scheme)
+      !target.nil? && target == normalize_authority(host, stream.scheme)
+    rescue URI::Error | ArgumentError
+      false
+    end
+
+    private def self.normalize_authority(value, scheme)
+      uri = URI.parse(scheme.empty? ? "//#{value}" : "#{scheme}://#{value}")
+      return unless uri.path.empty? && !uri.query && !uri.fragment && !uri.userinfo
+      uri.normalize!
+      return unless host = uri.hostname
+      return if host.empty?
+      if host.includes?(':') && Socket::IPAddress.valid_v6?(host)
+        host = Socket::IPAddress.new(host, 0).address
+      end
+      {host, uri.port}
+    end
+
     def self.from_stream(stream : Stream) : self
       headers = stream.headers
       if cookies = headers.get?("cookie")

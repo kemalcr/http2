@@ -50,5 +50,5 @@ if [[ "${GO_INTEROP:-0}" == 1 ]]; then
     exit 1
   fi
   go vet spec/interop.go
-  script/local-server bench/server.cr go run spec/interop.go
+  script/local-server spec/support/interop_server.cr go run spec/interop.go
 fi

@@ -57,6 +57,28 @@ Kemal.run
 Requiring the shard leaves server selection unchanged. `enable` returns a
 `Kemal::HTTP2::Server` and refuses to replace an existing server.
 
+## Early Hints
+
+Use `Kemal::HTTP2.early_hints` to send a 103 response while preparing the
+final response. Pass only the fields intended for this hint. The helper
+returns `true` when the hint is queued and `false` on HTTP/1.1 or after
+the final response has been committed. A successful hint leaves the final
+status, headers and body available to the handler.
+
+```crystal
+get "/page" do |env|
+  assets = HTTP::Headers{"Link" => "</style.css>; rel=preload; as=style"}
+  Kemal::HTTP2.early_hints(env, assets)
+  env.response.headers["Link"] = assets["Link"]
+  "<link rel=stylesheet href=/style.css>"
+end
+```
+
+A stream may carry multiple [103 responses](https://www.rfc-editor.org/rfc/rfc8297.html#section-2).
+A route that tries to finish with any 1xx status, including HTTP/1.1's
+101 Switching Protocols, gets an empty 500 and a server warning. Use the
+helper for hints. The server handles 100 Continue automatically.
+
 ## Local smoke test
 
 From this checkout, generate a one-day certificate for loopback.
@@ -151,6 +173,14 @@ Server shutdown interrupts this wait.
 - On HTTP/2, an explicit `env.response.flush` can send headers and cookies
   before the first body bytes. Set the status and headers before flushing.
   HEAD, 204, 205 and 304 responses finish with headers alone.
+- The adapter trims leading and trailing spaces and horizontal tabs from
+  each outgoing field value. It preserves internal whitespace and repeated
+  fields. See [RFC 9113 §8.2.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2.1).
+- When both `Host` and `:authority` are present, the adapter compares host
+  names and ports before dispatch. It accounts for hostname case, IPv6
+  spelling and the request scheme's default port. Different targets cause
+  a stream-local `PROTOCOL_ERROR`. Kemal sees the original `:authority`
+  as `Host`. See [RFC 9113 §8.3.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3.1).
 - For requests with an open body and `Expect: 100-continue`, the session
   sends an interim 100 response before the handler reads the upload.
   Unsupported expectations receive a final 417 response.
@@ -197,9 +227,10 @@ The JUnit report is saved in the per-compiler cache under
 
 `GO_INTEROP=1` uses an optional local Go 1.21+ toolchain. The standard
 `net/http` client checks TLS 1.2 and TLS 1.3 independently, with a verified
-certificate. It checks connection reuse, fixed-length bodies, 100 Continue
-and uploads ending in trailers. The adapter accepts trailers without
-exposing them to the application.
+certificate. It checks connection reuse, fixed-length bodies, 100 Continue,
+uploads ending in trailers, repeated 103 Early Hints, field whitespace and
+the 500 fallback for invalid final statuses. The adapter accepts trailers
+without exposing them to the application.
 
 GitHub Actions is manual only. A dispatch runs one selected compiler.
 Pushes, pull requests and schedules do not start jobs.

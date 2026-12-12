@@ -70,6 +70,28 @@ The suite targets RFCs 7540 and 7541. For current semantics, see
 [priority signaling](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.3)
 and [flow control](https://www.rfc-editor.org/rfc/rfc9113.html#section-6.9.1).
 
+### HTTP message semantics
+
+The application tests supplement h2spec with checks for
+[RFC 9113 §8.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.1)
+and [§8.6](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.6).
+Run `GO_INTEROP=1 script/check` to exercise both Node and Go clients.
+
+- Both clients received two [103 Early Hints](https://www.rfc-editor.org/rfc/rfc8297.html#section-2)
+  followed by a 201 and the expected body. Each hint had its own Link
+  field. Neither hint affected the final headers.
+- Routes that attempted to finish with 101 or 103 returned an empty 500
+  without a stream error. This fallback is an adapter policy. Node also
+  checked an invalid final 100 and reused the connection.
+- Both clients received field values without leading or trailing spaces
+  or tabs. Internal spaces survived unchanged, as tested against
+  [§8.2.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2.1).
+- Node sent both Host and :authority. Equivalent hosts with different case
+  and an explicit default port reached the handler. A different host
+  caused a stream error and the next request on the connection succeeded.
+  Crystal specs also cover IPv6 spelling and port differences under
+  [§8.3.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3.1).
+
 ## Repeated headers
 
 Run `script/local-server bench/server.cr node bench/headers.mjs`.

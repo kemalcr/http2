@@ -1,5 +1,5 @@
 module Kemal::HTTP2
-  record Headers, id : Int32, fields : Array(Tuple(String, String)), final : Bool
+  record Headers, id : Int32, fields : Array(Tuple(String, String)), final : Bool, interim : Bool = false
   record Output, id : Int32, bytes : Bytes, final : Bool
   record Consumed, id : Int32, size : Int32
   record Reset, id : Int32
@@ -98,6 +98,7 @@ module Kemal::HTTP2
     getter headers = HTTP::Headers.new
     property method = ""
     property path = ""
+    property scheme = ""
     property authority : String?
     @field_bytes = 0_i64
     property started = false
@@ -130,6 +131,7 @@ module Kemal::HTTP2
       case key
       when ":method"    then @method = text
       when ":path"      then @path = text
+      when ":scheme"    then @scheme = text
       when ":authority" then @authority = text
       else
         @headers.add(key, text) unless key.starts_with?(':')
@@ -137,9 +139,9 @@ module Kemal::HTTP2
       0
     end
 
-    def submit(fields, final)
+    def submit(fields, final, *, interim = false)
       check_open
-      @events.send(Headers.new(@id, fields, final))
+      @events.send(Headers.new(@id, fields, final, interim))
     rescue Channel::ClosedError
       raise IO::Error.new("Connection closed")
     end
