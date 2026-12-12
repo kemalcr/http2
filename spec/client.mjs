@@ -1,5 +1,6 @@
 // Exercise Kemal with independent HTTP/1.1 and HTTP/2 implementations.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { connect } from "node:http2";
 import { request as https } from "node:https";
@@ -115,6 +116,32 @@ try {
   assert.equal(partial.rstCode, 2);
   assert.equal((await h2("/")).data, "HTTP/2.0");
   console.log("Parsed forms and JSON, streamed a fixed body and isolated a failed response");
+
+  // Interleave two files larger than the initial stream window. A filter
+  // parses both and short-circuits one before it reaches the route.
+  await Promise.all(["accept", "decline"].map(async (action, i) => {
+    const boundary = "kemal-upload-" + action;
+    const file = Buffer.alloc(131073 + i);
+    for (let n = 0; n < file.length; n++) file[n] = (n + i) & 255;
+    const body = Buffer.concat([
+      Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="action"\r\n\r\n${action}\r\n` +
+        `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${action}.bin"\r\n` +
+        "Content-Type: application/octet-stream\r\n\r\n"),
+      file, Buffer.from(`\r\n--${boundary}--\r\n`)
+    ]);
+    const result = await h2("/multipart", "POST", body, undefined, {
+      "content-type": "multipart/form-data; boundary=" + boundary
+    });
+    if (action === "decline") {
+      assert.equal(result.status, 422);
+      assert.equal(result.data, "declined");
+    } else {
+      assert.equal(result.status, 200);
+      const hash = createHash("sha256").update(file).digest("hex");
+      assert.equal(result.data, `${action}.bin ${file.length} ${hash}`);
+    }
+  }));
+  console.log("Concurrent multipart uploads and early filter response passed");
 
   const { headers } = await h2("/headers");
   assert.equal(headers["x-public"], "keep");

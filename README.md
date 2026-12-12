@@ -108,10 +108,12 @@ Crystal standard library.
 
 `Kemal.config.max_request_body_size` applies to Kemal's parameter parsing.
 Code reading `env.request.body` directly must enforce its own total limit.
-Read large bodies incrementally. A stream with an open upload has a 65,535
-byte receive buffer. At 100 simultaneous uploads this accounts for about
-6.25 MiB per connection before handler, TLS and protocol overhead. Budget
-for concurrent connections separately.
+Read large bodies incrementally. The receive buffer allocates on the
+first nonempty DATA chunk. It starts at 4 KiB for small uploads and grows
+with unread bytes up to the 65,535-byte stream window. Its capacity stays
+at the high-water mark for that stream. At 100 fully buffered uploads,
+budget about 6.25 MiB per connection for the live rings, plus temporary
+allocations, handler, TLS and protocol overhead.
 
 `Kemal.stop` stops accepting connections and interrupts pending TLS handshakes.
 It sends GOAWAY and drains accepted HTTP/2 streams for up to
@@ -155,6 +157,7 @@ Server shutdown interrupts this wait.
 script/check
 VARIANTS=1 RELEASE=1 script/check
 GO_INTEROP=1 script/check
+script/check-kemal
 CRYSTAL=/path/to/crystal-1.12.0 FORMAT=0 script/check
 H2SPEC=/path/to/h2spec RELEASE=1 script/check
 ```
@@ -163,9 +166,16 @@ The default command checks dependencies, formatting, the example and
 integration specs. Crystal 1.21+ also runs with four workers. Use the current
 compiler for formatting. The test server uses a temporary certificate and
 an ephemeral loopback port. Node clients verify ALPN, route and error
-handling, forms, JSON, file ranges, content coding, uploads, stream
-cancellation, SSE, deadlines and shutdown. `VARIANTS=1` adds separate
+handling, forms, JSON, file ranges, content coding, multipart uploads,
+filter responses, temporary file cleanup, stream cancellation, SSE,
+deadlines and shutdown. `VARIANTS=1` adds separate
 `-Dwithout_mt` and `-Dwithout_zlib` builds.
+
+Use `script/check-kemal` after installing shards to run the installed
+Kemal suite from a temporary copy. This checks the default behavior with
+the adapter loaded and HTTP/2 disabled. Load `spec` before `kemal-http2`
+in test suites using Kemal 1.15.0's `before_all` or `after_all` hooks.
+Set `KEMAL_SPEC_WORKERS=4` on Crystal 1.21+ to exercise multiple workers.
 
 Set `H2SPEC` to an absolute path to
 [h2spec v2.6.0](https://github.com/summerwind/h2spec/releases/tag/v2.6.0)
@@ -221,6 +231,25 @@ be initialized lazily. Inspect the RSS trend for the chosen workload.
 WORKERS=4 DURATION=300 RELEASE=1 \
   script/local-server bench/server.cr node bench/soak.mjs
 ```
+
+For the mixed workload, allow at least 1,024 open files per process
+and enough free loopback ports for 1,000 concurrent TLS connections.
+The test opens sessions in batches of 20, checks each session with SSE,
+an unfinished POST and a GET, and pauses an 8 MiB file at 100, 500 and
+1,000 sessions. A sibling request must complete before the client resumes
+the download and verifies its SHA-256. A separate HTTP/1.1 control request
+forces collection and reports server counters. Every round must return
+to zero sessions and handlers and the initial descriptor count excluding
+worker semaphores. Rounds are six seconds apart to allow port reuse.
+
+```sh
+WORKERS=4 ROUNDS=3 RELEASE=1 \
+  script/local-server bench/mixed.cr node bench/mixed.mjs
+```
+
+The control routes belong only to the disposable benchmark server.
+Run these workloads separately on a development machine. They are
+excluded from the manual CI job.
 
 Loopback results depend on the workload and machine. Before deployment, test the
 intended client mix, TLS configuration, sustained load and shutdown budget

@@ -1,4 +1,5 @@
 require "spec"
+require "digest/sha256"
 require "../src/kemal-http2"
 
 {% if !flag?(:without_mt) && compare_versions(Crystal::VERSION, "1.21.0") >= 0 %}
@@ -38,11 +39,28 @@ post "/form" do |env|
   env.params.body["field"]
 end
 
+spooled = Channel(String).new(2)
+before_post "/multipart" do |env|
+  upload = env.params.files["file"]
+  spooled.send(upload.path)
+  if env.params.body["action"] == "decline"
+    halt env, status_code: 422, response: "declined"
+  end
+end
+
+post "/multipart" do |env|
+  upload = env.params.files["file"]
+  digest = upload.open { |file| Digest::SHA256.hexdigest(file) }
+  "#{upload.filename} #{upload.size} #{digest}"
+end
+
 get "/asset" do |env|
   File.tempfile("kemal-asset", ".txt") do |file|
     file << ("0123456789abcdef" * 8192)
     file.flush
     send_file(env, file.path)
+  ensure
+    file.delete
   end
   ""
 end
@@ -199,12 +217,24 @@ describe Kemal::HTTP2 do
         server.active_sessions.should eq(0)
         Kemal::InitHandler::INSTANCE.in_flight.should eq(0)
         result.receive.should be_true
+        2.times do
+          select
+          when path = spooled.receive
+            File.exists?(path).should be_false
+          else
+            fail "Expected multipart uploads to reach the before filter"
+          end
+        end
         select
         when forced.receive
         when timeout(1.second)
           fail "Shutdown did not release the blocked writer"
         end
+      ensure
+        key.delete
       end
+    ensure
+      cert.delete
     end
   end
 end

@@ -11,7 +11,7 @@ module Kemal::HTTP2
     WINDOW = 65_535
     @lock = Lock.new
     @ready = Channel(Nil).new(1)
-    @buffer = Bytes.new(WINDOW)
+    @buffer = Bytes.empty
     @offset = 0
     @size = 0
     @credit = 0
@@ -21,11 +21,28 @@ module Kemal::HTTP2
     def initialize(@id : Int32, @events : Channel(Event))
     end
 
+    # Do not reserve a full stream window for a pending or small upload.
+    # On growth, put both halves of a wrapped queue back in read order.
+    private def grow(required)
+      capacity = Math.max(4096, @buffer.size)
+      while capacity < required
+        capacity = Math.min(capacity * 2, WINDOW)
+      end
+      buffer = Bytes.new(capacity)
+      first = Math.min(@size, @buffer.size - @offset)
+      @buffer[@offset, first].copy_to(buffer)
+      @buffer[0, @size - first].copy_to(buffer + first)
+      @buffer = buffer
+      @offset = 0
+    end
+
     def push(bytes : Bytes)
+      return if bytes.empty?
       @lock.synchronize do
         raise IO::Error.new("Request exceeded its window") if @size + bytes.size > WINDOW
-        start = (@offset + @size) % WINDOW
-        n = Math.min(bytes.size, WINDOW - start)
+        grow(@size + bytes.size) if @size + bytes.size > @buffer.size
+        start = (@offset + @size) % @buffer.size
+        n = Math.min(bytes.size, @buffer.size - start)
         bytes[0, n].copy_to(@buffer + start)
         (bytes + n).copy_to(@buffer)
         @size += bytes.size
@@ -49,10 +66,11 @@ module Kemal::HTTP2
       loop do
         count = @lock.synchronize do
           raise IO::Error.new("Request cancelled") if @cancelled
-          n = {slice.size, @size, WINDOW - @offset}.min
-          return 0 if n == 0 && @done
+          return 0 if @size == 0 && @done
+          next 0 if @size == 0
+          n = {slice.size, @size, @buffer.size - @offset}.min
           @buffer[@offset, n].copy_to(slice)
-          @offset = (@offset + n) % WINDOW
+          @offset = (@offset + n) % @buffer.size
           @size -= n
           n
         end

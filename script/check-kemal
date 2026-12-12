@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Run the installed Kemal suite with the adapter loaded but not enabled.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+compiler=${CRYSTAL:-crystal}
+mkdir -p .crystal
+work=$(mktemp -d "$PWD/.crystal/kemal.XXXXXXXX")
+trap 'rm -r "$work"' EXIT
+cp -R lib/kemal/{src,spec,shard.yml} "$work/"
+# Resolve require "kemal" and the suite's relative requires to the same copy.
+export CRYSTAL_PATH
+CRYSTAL_PATH="$work/src:$PWD/lib:$("$compiler" env CRYSTAL_PATH)"
+cd "$work"
+cat > spec/00_adapter_spec.cr <<'CR'
+require "spec"
+require "../../../src/kemal-http2"
+CR
+"$compiler" spec

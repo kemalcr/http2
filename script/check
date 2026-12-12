@@ -20,7 +20,10 @@ node --check spec/support/check-report.mjs
 node --check bench/client.mjs
 node --check bench/headers.mjs
 node --check bench/soak.mjs
-if command -v shellcheck >/dev/null; then shellcheck script/check script/local-server; fi
+node --check bench/process.mjs
+node --check bench/mixed.mjs
+"$compiler" build bench/mixed.cr --no-codegen
+if command -v shellcheck >/dev/null; then shellcheck script/check script/check-kemal script/local-server; fi
 if command -v actionlint >/dev/null && [[ -d .github/workflows ]]; then actionlint .github/workflows/*.yml; fi
 "$compiler" spec
 case "$version" in

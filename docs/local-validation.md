@@ -12,7 +12,7 @@ changing the transport, compiler or native packages.
 | --- | --- | --- | --- |
 | macOS arm64 | 1.12.0, 1.18.2, 1.19.0 | 1.71.0 | Default |
 | macOS arm64 | 1.22.3 | 1.71.0 | Default, four workers, release with four workers, without MT, without zlib |
-| Ubuntu 26.04.1 arm64 | 1.22.3 | 1.68.0 | Default, four workers, release with four workers |
+| Ubuntu 26.04.1 arm64 | 1.22.3 | 1.68.0 | Default, four workers, release with four workers, without MT |
 | Ubuntu 24.04.4 amd64 under Rosetta | 1.21.0 | 1.59.0 | Default, four workers, release with four workers, without MT |
 
 Each entry ran the listener, frame input, stream and end-to-end specs. The macOS
@@ -25,6 +25,28 @@ as an additional client. Use Node 22+ for the normal development checks.
   Curl offered HTTP/2 and received HTTP/1.1.
 - The Go 1.27.5 standard client negotiated TLS 1.2 and 1.3 in separate
   runs. Each reused one HTTP/2 connection for three binary uploads.
+
+## Kemal compatibility with the adapter loaded
+
+`script/check-kemal` runs the complete Kemal 1.15.0 suite from a copy
+of the installed shard. It loads `spec` first, like Kemal's spec helper.
+The adapter stays disabled throughout. These numbers cover ordinary Kemal
+behavior. The separate Node and Go clients exercise HTTP/2 over TLS.
+
+| macOS arm64 compiler | Workers | Examples | Passed | Pending | Failed |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Crystal 1.22.3 | 1 and 4, each | 607 | 594 | 13 | 0 |
+| Crystal 1.12.0 | 1 | 599 | 598 | 0 | 1 |
+
+On 1.22.3, the standard library declined to construct requests needed
+for 13 Kemal examples. On 1.12.0, the route target example at
+`spec/route_handler_spec.cr:1177` returned 200 where Kemal expected 404.
+A separate run of the same Kemal suite without the adapter reproduced
+the single failure. The runner preserves the failing exit status.
+
+Loading Kemal before `spec` also caused four hook examples to fail in
+isolation on 1.22.3, with or without the adapter. Loading `spec` first
+passed all five examples in `spec/spec_hooks_spec.cr`.
 
 ## Protocol conformance
 
@@ -125,3 +147,58 @@ socket left after each run. On macOS, POSIX semaphores increased from
 two to three. The remaining descriptor count stayed at seven. Linux
 reported nine descriptors before and after. No GitHub Actions job is
 scheduled for these benchmarks.
+
+## Concurrent connections and mixed traffic
+
+The mixed benchmark opens 1,000 real TLS connections in batches of 20.
+Each holds an SSE response and an incomplete upload. Half of the uploads
+have sent a short prefix. The rest have sent only headers. Each session
+also completes an independent GET. At 100, 500 and 1,000 sessions the
+client pauses an 8 MiB file response, checks another GET on that session,
+triggers GC over HTTP/1.1, then resumes the file and checks its SHA-256.
+At the last pause there are 2,001 in-flight Kemal handlers, excluding
+the control request. The client verifies both events and the echoed
+upload for every session before closing it.
+
+### Upload buffer comparison
+
+The following are medians of five consecutive rounds per release build
+on macOS arm64, Crystal 1.22.3, four workers. Each build used one server
+process for all five rounds. Both runs preceded the inter-round pause.
+
+| Server at 1,000 connections | Fixed rings at `8db7c34` | On-demand rings |
+| --- | ---: | ---: |
+| GC heap in use after collection (KiB) | 297,572 | 240,224 |
+| Resident memory (KiB) | 550,320 | 482,128 |
+
+The heap estimate is `GC.stats.heap_size - GC.stats.free_bytes`. It fell
+by 56 MiB (19.3%) for this mix of waiting and small uploads. An upload
+can still fill the entire window. Heap growth can temporarily retain old
+buffers. RSS includes native allocations and memory retained for reuse.
+
+### Repeated connection cycles
+
+Each row represents one release process with six seconds between rounds.
+All snapshots after disconnect showed zero active connections, handshakes,
+HTTP/2 sessions and in-flight handlers, and one listening socket. All file
+digests, status codes, events and upload contents matched.
+
+| Platform | Crystal | Workers | Rounds | Descriptors before / after | Final RSS (KiB) |
+| --- | --- | ---: | ---: | --- | ---: |
+| macOS arm64 | 1.22.3 | 4 | 30 | 10 / 11 | 494,496 |
+| macOS arm64 | 1.12.0 | 1 | 3 | 9 / 9 | 420,000 |
+| Ubuntu arm64 | 1.22.3 | 4 | 10 | 10 / 10 | 416,572 |
+| Ubuntu amd64 under Rosetta | 1.21.0 | 4 | 3 | 18 / 18 | 452,284 |
+
+On macOS with four workers, one more POSIX semaphore was allocated.
+The other eight descriptors returned to baseline on every round.
+Post-disconnect RSS remained high. Its median was 479,872 KiB for
+the first five rounds and 495,936 KiB for the last five. Returning the
+connection counters to zero does not prove that all native or runtime
+memory has been reclaimed. Size deployments for the measured working
+set and verify on the intended platform. Native Linux amd64 is untested.
+
+An earlier unpaced macOS run exhausted client ports during round 16
+and interrupted a simultaneous soak of the older build. Neither partial
+run is counted. The benchmark now waits between rounds without changing
+system settings.
