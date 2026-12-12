@@ -148,6 +148,28 @@ two to three. The remaining descriptor count stayed at seven. Linux
 reported nine descriptors before and after. No GitHub Actions job is
 scheduled for these benchmarks.
 
+### Sustained runs with on-demand buffers
+
+Both tests used the transport in `992a354`, Crystal 1.22.3 and four
+workers in release mode. Two long-lived sessions each issued batches of
+eight streams. A third client repeatedly connected, completed one batch
+and disconnected. The client checked every status and response byte,
+including 131,073-byte binary echoes. The workload ran for the requested
+duration before the final sample and cleanup.
+
+| Host | Duration | Requests | Binary uploads | Connections | TCP before / after | All descriptors before / after | Sampled RSS during load (KiB) |
+| --- | ---: | ---: | ---: | ---: | --- | --- | --- |
+| macOS arm64 | 3,600 s | 4,014,632 | 79,579 | 32,664 | 1 / 1 | 9 / 10 | 17,056–23,216 |
+| Ubuntu arm64 | 1,800 s | 555,736 | 15,071 | 9,028 | 1 / 1 | 9 / 9 | 19,008–20,604 |
+
+Both clients exited successfully. The sole remaining TCP socket was
+the listener. On macOS, two POSIX semaphores became three while the other
+seven descriptors stayed constant after drain. Final RSS was 17,776 KiB
+on macOS and 19,932 KiB on Ubuntu. Other local checks ran concurrently
+for part of the macOS run. Use these results for correctness and resource
+observations only. The 1,000-connection workload below ran separately
+from the three-client workload in its own server process.
+
 ## Concurrent connections and mixed traffic
 
 The mixed benchmark opens 1,000 real TLS connections in batches of 20.
