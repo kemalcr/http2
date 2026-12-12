@@ -16,6 +16,7 @@ if [[ "${FORMAT:-1}" == 1 ]]; then
 fi
 "$compiler" build examples/server.cr --no-codegen
 node --check spec/client.mjs
+node --check spec/support/check-report.mjs
 node --check bench/client.mjs
 node --check bench/headers.mjs
 node --check bench/soak.mjs
@@ -34,7 +35,11 @@ if [[ "${RELEASE:-0}" == 1 ]]; then
   SPEC_PARALLEL=1 "$compiler" spec --release
 fi
 if [[ -n "${H2SPEC:-}" ]]; then
-  script/local-server examples/server.cr "$H2SPEC" generic -t -k -S
+  # A complete report makes skipped cases visible even when h2spec exits 0.
+  report="$CRYSTAL_CACHE_DIR/h2spec.xml"
+  : > "$report"
+  script/local-server spec/support/conformance_server.cr "$H2SPEC" -t -k -S -j "$report"
+  node spec/support/check-report.mjs "$report"
 fi
 if [[ "${GO_INTEROP:-0}" == 1 ]]; then
   if [[ -n "$(gofmt -l spec/interop.go)" ]]; then

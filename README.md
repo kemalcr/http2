@@ -121,10 +121,18 @@ disconnect releases pending stream I/O. Application work outside that I/O
 needs its own cancellation or deadline. Kemal can also wait separately for
 handlers still running when the listener returns.
 
+When the client initiates GOAWAY, the adapter permits up to 100 ms to
+receive trailing TLS records after HTTP/2 processing finishes. This avoids
+resetting the TCP connection while the peer still has data in flight.
+Server shutdown interrupts this wait.
+
 ## Design and scope
 
-- libnghttp2 handles frame parsing, HPACK, stream state and flow control.
-  The adapter owns the Crystal bindings, TLS transport and Kemal integration.
+- libnghttp2 handles HPACK, protocol state and flow control. The adapter
+  tracks frame boundaries in decrypted TLS chunks and checks stream IDs,
+  PRIORITY and WINDOW_UPDATE before passing frames to libnghttp2. A
+  fragmented header or short control frame needs at most 14 bytes of
+  scratch space per connection. DATA payloads pass through directly.
   This avoids a dependency on a separate Crystal HTTP/2 shard. Include the
   native library in the application's normal system package updates.
 - A single fiber owns OpenSSL and libnghttp2 for each HTTP/2 connection.
@@ -157,8 +165,15 @@ compiler for formatting. The test server uses a temporary certificate and
 an ephemeral loopback port. Node clients verify ALPN, route and error
 handling, forms, JSON, file ranges, content coding, uploads, stream
 cancellation, SSE, deadlines and shutdown. `VARIANTS=1` adds separate
-`-Dwithout_mt` and `-Dwithout_zlib` builds. Optional h2spec runs only the
-strict `generic` suite over TLS.
+`-Dwithout_mt` and `-Dwithout_zlib` builds.
+
+Set `H2SPEC` to an absolute path to
+[h2spec v2.6.0](https://github.com/summerwind/h2spec/releases/tag/v2.6.0)
+to run the full strict suite over TLS. This starts a temporary loopback
+app that reads request bodies before responding so the client can finish
+sending trailers. The checker rejects skips, missing cases and failures.
+The JUnit report is saved in the per-compiler cache under
+`.crystal/cache/kemal-http2-<version>/h2spec.xml` by default.
 
 `GO_INTEROP=1` uses an optional local Go 1.21+ toolchain. The standard
 `net/http` client checks TLS 1.2 and TLS 1.3 independently, with a verified
@@ -209,5 +224,6 @@ WORKERS=4 DURATION=300 RELEASE=1 \
 
 Loopback results depend on the workload and machine. Before deployment, test the
 intended client mix, TLS configuration, sustained load and shutdown budget
-on the target platform. The generic checks alone do not establish full
-[RFC 9113](https://www.rfc-editor.org/rfc/rfc9113.html) conformance.
+on the target platform. The h2spec suite covers HTTP/2 and HPACK as
+specified in RFCs 7540 and 7541. A passing run is not an exhaustive
+assessment of [RFC 9113](https://www.rfc-editor.org/rfc/rfc9113.html).
