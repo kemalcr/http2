@@ -313,6 +313,28 @@ describe Kemal::HTTP2 do
         Kemal::InitHandler::INSTANCE.in_flight.should eq(0)
         result.receive.should be_true
         scenario = ENV["H2_SCENARIO"]?
+        stats = server.stats
+        stats.active_connections.should eq(0)
+        stats.active_sessions.should eq(0)
+        stats.active_handlers.should eq(0)
+        stats.pending_handshakes.should eq(0)
+        stats.completed_requests.should be > 0
+        if !scenario || scenario == "admission"
+          stats.refused_streams.should eq(2)
+          stats.rejected_http1_requests.should eq(1)
+          stats.stream_closures[:refused].should eq(2)
+        end
+        if !scenario || scenario == "timeouts"
+          stats.idle_timeouts.should be >= 1
+          stats.stream_timeouts.should be >= 1
+          stats.stream_closures[:cancelled].should be >= 1
+        end
+        if !scenario || scenario == "headers"
+          stats.stream_closures[:protocol_error].should eq(1)
+          stats.stream_closures[:no_error].should be > 0
+          stats.stream_closures.clear
+          server.stats.stream_closures[:protocol_error].should eq(1)
+        end
         if !scenario || scenario == "multipart"
           2.times do
             select

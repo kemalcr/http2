@@ -57,7 +57,10 @@ module Kemal::HTTP2
       end
     ensure
       @events.close
-      @streams.each_value(&.done)
+      @streams.each_value do |stream|
+        @server.record_stream_close(nil)
+        stream.done
+      end
       @streams.clear
       LibKemalH2.free(@native) unless @native.null?
     end
@@ -139,6 +142,7 @@ module Kemal::HTTP2
 
     private def reset(id, code)
       check LibKemalH2.reset(@native, 0, id, code)
+      @server.record_refusal if code == LibKemalH2::REFUSED_STREAM
     end
   end
 end

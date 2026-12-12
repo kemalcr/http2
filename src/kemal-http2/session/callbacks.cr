@@ -57,9 +57,9 @@ module Kemal::HTTP2
           owner = Box(Session).unbox(user)
           owner.callback { owner.data(id, Bytes.new(data, n.to_i)) }
         })
-        LibKemalH2.on_close(cb, ->(_s, id, _code, user) {
+        LibKemalH2.on_close(cb, ->(_s, id, code, user) {
           owner = Box(Session).unbox(user)
-          owner.callback { owner.closed(id) }
+          owner.callback { owner.closed(id, code) }
         })
         check LibKemalH2.server_new(pointerof(@native), cb, Box.box(self), opt)
         settings = [

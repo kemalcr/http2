@@ -169,6 +169,29 @@ receive trailing TLS records after HTTP/2 processing finishes. This avoids
 resetting the TCP connection while the peer still has data in flight.
 Server shutdown interrupts this wait.
 
+## Server statistics
+
+Call `server.stats` on the server returned by `Kemal::HTTP2.enable` to read
+all four gauges and the following cumulative counters under one lock.
+Counters start at zero for each listener. No metrics endpoint is installed.
+
+| Counter | What it counts |
+| --- | --- |
+| `completed_requests` | Admitted HTTP/1.1 and HTTP/2 handlers that finished, including errors and cancellations. Upgrades count when the connection closes. |
+| `rejected_connections` | Connections denied at listener admission. |
+| `rejected_http1_requests` | HTTP/1.1 requests rejected with 503 at handler admission. |
+| `refused_streams` | HTTP/2 REFUSED_STREAM resets submitted by the adapter. |
+| `handshake_failures` | Failed TLS handshakes, including timeouts, excluding failures during shutdown. |
+| `idle_timeouts`, `stream_timeouts` | HTTP/2 sessions drained for inactivity and streams cancelled for lack of progress, respectively. |
+| `stream_closures` | Tracked HTTP/2 streams grouped by their final close reason. |
+
+The closure histogram is a copy. Keys are `:no_error`, `:refused`,
+`:cancelled`, `:protocol_error`, `:flow_control_error`, `:internal_error`,
+`:other` and `:disconnected` (still open at session teardown). Unseen
+reasons read as zero. A timed-out stream can also count as cancelled.
+Neither handler completion nor a normal stream close confirms delivery to
+the client. HTTP/1.1 socket timeouts have no separate counter.
+
 ## Design and scope
 
 - libnghttp2 handles HPACK, protocol state and flow control. The adapter

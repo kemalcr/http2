@@ -79,8 +79,11 @@ module Kemal::HTTP2
       end
     end
 
-    def closed(id)
-      @streams.delete(id).try &.done
+    def closed(id, code)
+      if stream = @streams.delete(id)
+        @server.record_stream_close(code)
+        stream.done
+      end
       @activity = Kemal::HTTP2.now
     end
   end

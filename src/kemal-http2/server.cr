@@ -84,8 +84,14 @@ module Kemal::HTTP2
     end
 
     # :nodoc:
-    def release_handler : Nil
-      @guard.synchronize { @handlers -= 1 }
+    def release_handler(*, completed = true) : Nil
+      @guard.synchronize { finish_handler(completed) }
+    end
+
+    # Caller holds @guard. A failed spawn only rolls back the reservation.
+    private def finish_handler(completed = true)
+      @handlers -= 1
+      @completed_requests += 1 if completed
     end
 
     def close : Nil
@@ -141,6 +147,9 @@ module Kemal::HTTP2
           @connections += 1
           @handshakes.add(raw) if raw
           true
+        else
+          @rejected_connections += 1
+          false
         end
       end
       unless accepted
@@ -157,7 +166,12 @@ module Kemal::HTTP2
         previous_write = io.write_timeout
         io.read_timeout = @handshake_timeout
         io.write_timeout = @handshake_timeout
-        io.accept
+        begin
+          io.accept
+        rescue ex : IO::Error | OpenSSL::SSL::Error
+          @guard.synchronize { @handshake_failures += 1 unless @stopping }
+          raise ex
+        end
         io.write_timeout = previous_write
         io.read_timeout = previous
         if io.alpn_protocol == "h2"
@@ -200,7 +214,7 @@ module Kemal::HTTP2
           @handshakes.delete(raw) if raw
           @sessions.delete(session) if session
           if client = @fallback.delete(Fiber.current)
-            @handlers -= 1 if client.busy
+            finish_handler if client.busy
           end
           @connections -= 1
         end
@@ -210,6 +224,7 @@ module Kemal::HTTP2
     private def handle_fallback(context : HTTP::Server::Context) : Nil
       client = @guard.synchronize do
         unless admit_handler?
+          @rejected_http1_requests += 1
           context.response.status_code = 503
           context.response.headers["Connection"] = "close"
           context.response.content_length = 0
@@ -228,7 +243,7 @@ module Kemal::HTTP2
       client.io.flush
       @guard.synchronize do
         client.busy = false
-        @handlers -= 1
+        finish_handler
       end
     end
 
@@ -281,3 +296,4 @@ module Kemal::HTTP2
 end
 
 require "./compat/request_processor"
+require "./server/stats"

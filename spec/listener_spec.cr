@@ -84,17 +84,20 @@ describe Kemal::HTTP2::Server do
           extra.read_byte.should be_nil
         end
         server.active_connections.should eq(1)
+        server.stats.rejected_connections.should eq(1)
         server.close
         held.read_timeout = 1.second
         held.read_byte.should be_nil
         wait_for_listener { server.active_connections.zero? }
         server.pending_handshakes.should eq(0)
+        server.stats.handshake_failures.should eq(0)
       end
     end
   end
 
   it "reuses HTTP/1.1 connections and wakes an idle reader on shutdown" do
     with_listener(tls: false) do |server, address|
+      before = server.stats
       TCPSocket.open(address.address, address.port) do |socket|
         socket.read_timeout = 2.seconds
         2.times do
@@ -108,6 +111,8 @@ describe Kemal::HTTP2::Server do
         server.close
         socket.read_byte.should be_nil
         wait_for_listener { server.active_connections.zero? }
+        before.completed_requests.should eq(0)
+        server.stats.completed_requests.should eq(2)
       end
     end
   end
@@ -122,10 +127,12 @@ describe Kemal::HTTP2::Server do
         until socket.gets.not_nil!.empty?
         end
         server.active_handlers.should eq(1)
+        server.stats.completed_requests.should eq(0)
         socket << "x"
         socket.flush
         socket.read_byte.should be_nil
         wait_for_listener { server.active_handlers.zero? }
+        server.stats.completed_requests.should eq(1)
       end
     end
   end
@@ -156,6 +163,8 @@ describe Kemal::HTTP2::Server do
           wait_for_listener { server.active_connections.zero? }
         end
       end
+      server.stats.handshake_failures.should eq(2)
+      server.stats.completed_requests.should eq(0)
     end
   end
 end

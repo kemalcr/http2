@@ -40,13 +40,13 @@ module Kemal::HTTP2
       @server.dispatch_stream(stream, @socket.remote_address, @socket.local_address) { finish_handler }
     rescue ex
       # Dispatch failed before the application fiber could take ownership.
-      finish_handler
+      finish_handler(completed: false)
       raise ex
     end
 
-    private def finish_handler
+    private def finish_handler(*, completed = true)
       @handlers.sub(1)
-      @server.release_handler
+      @server.release_handler(completed: completed)
     end
   end
 end

@@ -19,11 +19,14 @@ module Kemal::HTTP2
 
     private def expire
       now = Kemal::HTTP2.now
-      if @streams.empty? && now - @activity >= @server.idle_timeout
+      if !@draining && @streams.empty? && now - @activity >= @server.idle_timeout
+        @server.record_idle_timeout
         drain
       end
       @streams.each_value do |stream|
-        if now - stream.progress >= @server.stream_timeout
+        if !stream.dispatch_state.rejected? && now - stream.progress >= @server.stream_timeout
+          stream.reject
+          @server.record_stream_timeout
           reset(stream.id, LibKemalH2::CANCEL)
         end
       end
