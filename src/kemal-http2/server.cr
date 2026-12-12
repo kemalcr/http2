@@ -27,10 +27,17 @@ module Kemal::HTTP2
       end
     end
 
-    def initialize(@handler : HTTP::Handler, @max_streams = 100,
+    @handler : HTTP::Handler
+
+    def initialize(handler : HTTP::Handler, *args, **options)
+      initialize(*args, **options) { handler }
+    end
+
+    # Build middleware only after all listener options have been validated.
+    def initialize(@max_streams = 100,
                    @idle_timeout = 60.seconds, @stream_timeout = 120.seconds,
                    @handshake_timeout = 10.seconds, @max_connections = nil,
-                   @max_handlers = nil, @fallback_timeout = nil)
+                   @max_handlers = nil, @fallback_timeout = nil, &)
       if (limit = @max_connections) && limit <= 0
         raise ArgumentError.new("max_connections must be positive")
       end
@@ -41,6 +48,7 @@ module Kemal::HTTP2
       {@idle_timeout, @stream_timeout, @handshake_timeout, @fallback_timeout}.each do |duration|
         raise ArgumentError.new("timeouts must be positive") if duration && duration <= Time::Span.zero
       end
+      @handler = yield
       super(->handle_fallback(HTTP::Server::Context))
     end
 

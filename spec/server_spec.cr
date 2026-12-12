@@ -254,6 +254,14 @@ sse "/drain" do |stream, env|
   stream.send("finished")
 end
 
+private class RetryMiddleware
+  include HTTP::Handler
+
+  def call(context : HTTP::Server::Context)
+    call_next context
+  end
+end
+
 describe Kemal::HTTP2 do
   it "serves both protocols on one TLS listener and stops cleanly" do
     File.tempfile("kemal-cert") do |cert|
@@ -268,8 +276,21 @@ describe Kemal::HTTP2 do
         Kemal.config.logging = false
         Kemal.config.shutdown_timeout = 500.milliseconds
         Kemal.config.max_request_body_size = 1_048_576
+        # An invalid option must not freeze the middleware chain on retry.
+        before = Kemal.config.handlers.dup
+        previous_tls = Kemal.config.ssl
+        expect_raises(ArgumentError, "max_handlers must be positive") do
+          Kemal::HTTP2.enable(tls, max_handlers: 0)
+        end
+        Kemal.config.server.should be_nil
+        Kemal.config.ssl.should eq(previous_tls)
+        Kemal.config.handlers.size.should eq(before.size)
+        Kemal.config.handlers.should eq(before)
+        late = RetryMiddleware.new
+        Kemal.config.add_handler(late)
         server = Kemal::HTTP2.enable(tls, max_streams: 16, max_handlers: 17,
           idle_timeout: 1.second, stream_timeout: 2.seconds, fallback_timeout: 1.second)
+        Kemal.config.handlers.count(late).should eq(1)
         server.max_headers_size = 1024
         address = server.bind_tls("127.0.0.1", 0, tls)
         expect_raises(ArgumentError) { Kemal::HTTP2.enable(tls) }

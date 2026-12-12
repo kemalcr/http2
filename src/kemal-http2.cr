@@ -41,8 +41,10 @@ module Kemal::HTTP2
         raise ArgumentError.new("kemal-http2 requires userspace TLS")
       end
     {% end %}
-    config.setup
-    server = Server.new(HTTP::Server.build_middleware(config.handlers), **options)
+    server = Server.new(**options) do
+      config.setup
+      HTTP::Server.build_middleware(config.handlers)
+    end
     Transport.configure(tls)
     config.ssl = tls
     config.server = server
