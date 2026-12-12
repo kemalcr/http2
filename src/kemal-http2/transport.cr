@@ -27,14 +27,18 @@ module Kemal::HTTP2
     @input : LibCrypto::Bio*
     @buffer = Bytes.new(16_384)
 
+    # Interrupt a pending handshake through the underlying IO. Only the
+    # connection fiber may call SSL_accept or SSL_shutdown on the TLS object.
+    def self.underlying(socket : OpenSSL::SSL::Socket::Server) : IO
+      {% if compare_versions(Crystal::VERSION, "1.20.0") >= 0 %}
+        socket.@bio.to_reference.io
+      {% else %}
+        socket.@bio.io
+      {% end %}
+    end
+
     def initialize(@socket : OpenSSL::SSL::Socket::Server)
-      @raw = begin
-        {% if compare_versions(Crystal::VERSION, "1.20.0") >= 0 %}
-          @socket.@bio.to_reference.io
-        {% else %}
-          @socket.@bio.io
-        {% end %}
-      end
+      @raw = Transport.underlying(@socket)
       @input = LibCrypto.BIO_new(LibKemalTLS.memory)
       raise IO::Error.new("Failed to create TLS input buffer") if @input.null?
       LibKemalTLS.set_input(@socket.@ssl, @input)

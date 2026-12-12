@@ -85,16 +85,26 @@ Override individual settings with named arguments to `Kemal::HTTP2.enable`.
 
 | Option | Default | Scope |
 | --- | --- | --- |
+| `max_connections` | `nil` | Optional socket limit across all listeners on the server |
 | `max_streams` | `100` | Concurrent streams per HTTP/2 connection |
 | `idle_timeout` | `60.seconds` | Idle HTTP/2 connection with no open streams |
 | `stream_timeout` | `120.seconds` | Stream without protocol progress, also the HTTP/2 socket write timeout |
 | `handshake_timeout` | `10.seconds` | Socket read and write timeout during TLS negotiation |
 
+Set a positive `max_connections` to limit concurrent connections. Each socket
+counts from acceptance through close, including TLS negotiation, HTTP/2
+and HTTP/1.1. At capacity, the server closes additional sockets before TLS
+negotiation. No HTTP response can be sent at this point. The default leaves
+admission control to the deployment.
+
 Timeouts must be positive. The session checks inactivity once per second.
 Send SSE heartbeats more frequently than the stream timeout. Set the
 server's `max_headers_size` and `max_request_line_size` before listening to
-adjust the header list and request path limits. `server.active_sessions`
-reports open HTTP/2 sessions, excluding HTTP/1.1 connections and handshakes.
+adjust the header list and request path limits. Monitor `active_connections`
+for admitted sockets, `pending_handshakes` for sockets still negotiating TLS
+and `active_sessions` for established HTTP/2 sessions. Each is a snapshot
+taken when called. HTTP/1.1 processing and keep-alive behavior follow the
+Crystal standard library.
 
 `Kemal.config.max_request_body_size` applies to Kemal's parameter parsing.
 Code reading `env.request.body` directly must enforce its own total limit.
@@ -103,8 +113,9 @@ byte receive buffer. At 100 simultaneous uploads this accounts for about
 6.25 MiB per connection before handler, TLS and protocol overhead. Budget
 for concurrent connections separately.
 
-`Kemal.stop` stops accepting connections, sends GOAWAY and drains accepted
-HTTP/2 streams for up to `Kemal.config.shutdown_timeout`. Remaining transports
+`Kemal.stop` stops accepting connections and interrupts pending TLS handshakes.
+It sends GOAWAY and drains accepted HTTP/2 streams for up to
+`Kemal.config.shutdown_timeout`. Remaining HTTP/2 transports
 are closed and the listener allows up to one second for cleanup. A reset or
 disconnect releases pending stream I/O. Application work outside that I/O
 needs its own cancellation or deadline. Kemal can also wait separately for
@@ -120,6 +131,9 @@ handlers still running when the listener returns.
   A reader passes encrypted chunks through a bounded queue. The session
   returns stream window credit as the application reads. A response writer
   waits for its current buffer to be consumed before reusing it.
+- For requests with an open body and `Expect: 100-continue`, the session
+  sends an interim 100 response before the handler reads the upload.
+  Unsupported expectations receive a final 417 response.
 - TLS 1.2 or newer is required for HTTP/2. Use userspace OpenSSL. The
   adapter depends on Crystal's socket BIO, request processor and response
   internals. Recheck both protocols when changing the compiler or TLS stack.
@@ -131,7 +145,8 @@ handlers still running when the listener returns.
 
 ```sh
 script/check
-RELEASE=1 script/check
+VARIANTS=1 RELEASE=1 script/check
+GO_INTEROP=1 script/check
 CRYSTAL=/path/to/crystal-1.12.0 FORMAT=0 script/check
 H2SPEC=/path/to/h2spec RELEASE=1 script/check
 ```
@@ -140,11 +155,24 @@ The default command checks dependencies, formatting, the example and
 integration specs. Crystal 1.21+ also runs with four workers. Use the current
 compiler for formatting. The test server uses a temporary certificate and
 an ephemeral loopback port. Node clients verify ALPN, route and error
-handling, forms, JSON, uploads, stream cancellation, SSE, deadlines and
-shutdown. Optional h2spec runs only the strict `generic` suite over TLS.
+handling, forms, JSON, file ranges, content coding, uploads, stream
+cancellation, SSE, deadlines and shutdown. `VARIANTS=1` adds separate
+`-Dwithout_mt` and `-Dwithout_zlib` builds. Optional h2spec runs only the
+strict `generic` suite over TLS.
+
+`GO_INTEROP=1` uses an optional local Go 1.21+ toolchain. The standard
+`net/http` client checks TLS 1.2 and TLS 1.3 independently, with a verified
+certificate. It checks connection reuse, fixed-length bodies, 100 Continue
+and uploads ending in trailers. The adapter accepts trailers without
+exposing them to the application.
 
 GitHub Actions is manual only. A dispatch runs one selected compiler.
 Pushes, pull requests and schedules do not start jobs.
+
+## Local benchmarks
+
+See [local validation results](docs/local-validation.md) for the tested
+configurations, workload and observed measurements.
 
 To compare connection reuse with a 2 ms route delay, run the local benchmark.
 
@@ -154,8 +182,32 @@ WORKERS=4 REQUESTS=25000 CONCURRENCY=32 RELEASE=1 \
 ```
 
 The benchmark checks every status and response body, then reports throughput
-and latency for an HTTP/1.1 keep-alive pool and one HTTP/2 session. Loopback
-results depend on the workload and machine. Before deployment, test the
+and latency for an HTTP/1.1 keep-alive pool and one HTTP/2 session.
+
+To measure wire size with repeated headers, use the local counting relay.
+Each protocol uses one warmed connection for 250 identical exchanges.
+Counts include TLS records and HTTP framing in both directions. They omit
+the handshake and TCP/IP overhead. This measures the combined effect of
+protocol differences, including HPACK.
+
+```sh
+script/local-server bench/server.cr node bench/headers.mjs
+```
+
+For a sustained run, set the duration in seconds. The client keeps two
+sessions open while rotating a third. It compares every response including
+binary uploads and samples the server's resident memory and descriptors
+every ten seconds. Linux uses procfs. macOS requires `ps` and `lsof`.
+The final socket and file descriptor counts must return to the warmed
+baseline. macOS reports worker semaphores separately, since they can
+be initialized lazily. Inspect the RSS trend for the chosen workload.
+
+```sh
+WORKERS=4 DURATION=300 RELEASE=1 \
+  script/local-server bench/server.cr node bench/soak.mjs
+```
+
+Loopback results depend on the workload and machine. Before deployment, test the
 intended client mix, TLS configuration, sustained load and shutdown budget
 on the target platform. The generic checks alone do not establish full
 [RFC 9113](https://www.rfc-editor.org/rfc/rfc9113.html) conformance.

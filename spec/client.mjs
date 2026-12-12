@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { connect } from "node:http2";
 import { request as https } from "node:https";
+import { gunzipSync } from "node:zlib";
 import { once } from "node:events";
 
 const port = Number(process.argv[2]);
@@ -75,6 +76,33 @@ try {
     console.log(`${version} routes passed`);
   }
 
+  const asset = "0123456789abcdef".repeat(8192);
+  const range = await h2("/asset", "GET", undefined, undefined, { range: "bytes=101-70104" });
+  assert.equal(range.status, 206);
+  assert.equal(range.headers["content-range"], "bytes 101-70104/131072");
+  assert.equal(range.data, asset.slice(101, 70105));
+  const unsatisfied = await h2("/asset", "GET", undefined, undefined, { range: "bytes=150000-" });
+  assert.equal(unsatisfied.status, 416);
+  assert.equal(unsatisfied.headers["content-range"], "bytes */131072");
+  assert.equal(unsatisfied.data, "");
+  const metadata = await h2("/asset", "HEAD");
+  assert.equal(metadata.data, "");
+  assert.equal(metadata.headers["content-length"], String(asset.length));
+  const download = session.request({ ":path": "/asset", "accept-encoding": "gzip" });
+  const [fields] = await once(download, "response");
+  assert.equal(fields[":status"], 200);
+  const chunks = [];
+  for await (const part of download) chunks.push(part);
+  const bytes = Buffer.concat(chunks);
+  if (process.argv[4] === "true") {
+    assert.equal(fields["content-encoding"], undefined);
+    assert.equal(bytes.toString(), asset);
+  } else {
+    assert.equal(fields["content-encoding"], "gzip");
+    assert.equal(gunzipSync(bytes).toString(), asset);
+  }
+  console.log("Kemal file ranges, HEAD and content encoding passed");
+
   const json = await h2("/json", "POST", '{"name":"Kemal"}', undefined, {"content-type": "application/json"});
   assert.equal(json.data, "Kemal");
   const form = await h2("/form", "POST", "field=one+two", undefined, {"content-type": "application/x-www-form-urlencoded"});
@@ -96,6 +124,20 @@ try {
   }
 
   assert.equal(session.remoteSettings.maxConcurrentStreams, 64);
+  // Do not send the first DATA until the server gives permission.
+  const waiting = session.request({ ":method": "POST", ":path": "/echo", expect: "100-continue" });
+  const [interim] = await once(waiting, "headers");
+  assert.equal(interim[":status"], 100);
+  waiting.end("continued");
+  const [final] = await once(waiting, "response");
+  assert.equal(final[":status"], 200);
+  let echoed = "";
+  for await (const part of waiting) echoed += part;
+  assert.equal(echoed, "continued");
+  const unsupported = await h2("/echo", "POST", "", undefined, { expect: "custom-expectation" });
+  assert.equal(unsupported.status, 417);
+  console.log("100 Continue and final response handling passed");
+
   const upload = "0123456789abcdef".repeat(32768);
   assert.equal((await h2("/echo", "POST", upload)).data, upload);
   assert.equal((await h2("/size", "POST", upload.repeat(2))).data, "1048576");

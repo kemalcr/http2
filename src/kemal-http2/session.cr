@@ -106,6 +106,14 @@ module Kemal::HTTP2
       end
     end
 
+    # A client can wait for this interim response before sending any DATA.
+    # Keep the stream open for the handler's eventual final response.
+    private def send_continue(id)
+      status = LibKemalH2::Field.new(name: ":status".to_unsafe, namelen: 7,
+        value: "100".to_unsafe, valuelen: 3, flags: 0_u8)
+      check LibKemalH2.submit_headers(@native, 0, id, nil, pointerof(status), 1, nil)
+    end
+
     private def respond(event : Headers)
       # submit_response copies both the field bytes and the provider.
       fields = event.fields.map do |name, value|
@@ -260,6 +268,13 @@ module Kemal::HTTP2
       end
       @last_id = stream.id
       stream.started = true
+      if expectation = stream.headers["expect"]?
+        unless expectation.downcase == "100-continue"
+          respond(Headers.new(stream.id, [{":status", "417"}], true))
+          return
+        end
+        send_continue(stream.id) unless stream.received_end
+      end
       stream.input = Input.new(stream.id, @events) unless stream.received_end
       @server.dispatch_stream(stream, @socket.remote_address, @socket.local_address)
     end

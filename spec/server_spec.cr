@@ -1,7 +1,7 @@
 require "spec"
 require "../src/kemal-http2"
 
-{% if compare_versions(Crystal::VERSION, "1.21.0") >= 0 %}
+{% if !flag?(:without_mt) && compare_versions(Crystal::VERSION, "1.21.0") >= 0 %}
   Fiber::ExecutionContext.default.resize(4) if ENV["SPEC_PARALLEL"]?
 {% end %}
 
@@ -36,6 +36,15 @@ end
 
 post "/form" do |env|
   env.params.body["field"]
+end
+
+get "/asset" do |env|
+  File.tempfile("kemal-asset", ".txt") do |file|
+    file << ("0123456789abcdef" * 8192)
+    file.flush
+    send_file(env, file.path)
+  end
+  ""
 end
 
 get "/fixed" do |env|
@@ -179,7 +188,7 @@ describe Kemal::HTTP2 do
         Kemal.run(args: nil, trap_signal: false) do
           spawn do
             begin
-              success = Process.run("node", [File.join(__DIR__, "client.mjs"), address.port.to_s, cert.path], output: STDOUT, error: STDERR).success?
+              success = Process.run("node", [File.join(__DIR__, "client.mjs"), address.port.to_s, cert.path, {{ flag?(:without_zlib) }}.to_s], output: STDOUT, error: STDERR).success?
             ensure
               result.send(success || false)
               Kemal.stop if Kemal.config.running

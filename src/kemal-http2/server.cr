@@ -1,16 +1,22 @@
 module Kemal::HTTP2
   class Server < HTTP::Server
+    getter max_connections : Int32?
     getter max_streams : Int32
     getter idle_timeout : Time::Span
     getter stream_timeout : Time::Span
     getter handshake_timeout : Time::Span
     @guard = Lock.new
+    @connections = 0
+    @handshakes = Set(IO).new
     @sessions = Set(Session).new
     @stopping = false
 
     def initialize(@handler : HTTP::Handler, @max_streams = 100,
                    @idle_timeout = 60.seconds, @stream_timeout = 120.seconds,
-                   @handshake_timeout = 10.seconds)
+                   @handshake_timeout = 10.seconds, @max_connections = nil)
+      if (limit = @max_connections) && limit <= 0
+        raise ArgumentError.new("max_connections must be positive")
+      end
       raise ArgumentError.new("max_streams must be positive") unless @max_streams > 0
       {@idle_timeout, @stream_timeout, @handshake_timeout}.each do |duration|
         raise ArgumentError.new("timeouts must be positive") unless duration > Time::Span.zero
@@ -18,16 +24,26 @@ module Kemal::HTTP2
       super(@handler)
     end
 
+    # All accepted sockets, including TLS negotiation and HTTP/1.1 fallback.
+    def active_connections : Int32
+      @guard.synchronize { @connections }
+    end
+
+    def pending_handshakes : Int32
+      @guard.synchronize { @handshakes.size }
+    end
+
     def active_sessions : Int32
       @guard.synchronize { @sessions.size }
     end
 
     def close : Nil
-      sessions = @guard.synchronize do
+      sessions, pending = @guard.synchronize do
         @stopping = true
-        @sessions.to_a
+        {@sessions.to_a, @handshakes.to_a}
       end
       sessions.each(&.stop)
+      pending.each { |raw| disconnect(raw) }
       super
     end
 
@@ -36,13 +52,13 @@ module Kemal::HTTP2
     def listen : Nil
       super
       deadline = Kemal::HTTP2.now + Kemal.config.shutdown_timeout
-      until active_sessions.zero?
+      until drained?
         if Kemal::HTTP2.now >= deadline
           @guard.synchronize { @sessions.to_a }.each(&.force_close)
           # Give the connection fibers a bounded opportunity to release
           # readers and writers after interrupting blocked network I/O.
           cleanup = Kemal::HTTP2.now + 1.second
-          until active_sessions.zero? || Kemal::HTTP2.now >= cleanup
+          until drained? || Kemal::HTTP2.now >= cleanup
             sleep 5.milliseconds
           end
           break
@@ -51,11 +67,34 @@ module Kemal::HTTP2
       end
     end
 
-    protected def dispatch(io)
-      spawn serve(io)
+    private def drained?
+      @guard.synchronize { @sessions.empty? && @handshakes.empty? }
     end
 
-    private def serve(io)
+    private def disconnect(io)
+      io.close
+    rescue IO::Error
+    end
+
+    protected def dispatch(io)
+      raw = Transport.underlying(io) if io.is_a?(OpenSSL::SSL::Socket::Server)
+      # Reserve a slot before spawning so queued handshakes count as well.
+      accepted = @guard.synchronize do
+        limit = @max_connections
+        if !@stopping && (!limit || @connections < limit)
+          @connections += 1
+          @handshakes.add(raw) if raw
+          true
+        end
+      end
+      unless accepted
+        disconnect(raw || io)
+        return
+      end
+      spawn serve(io, raw)
+    end
+
+    private def serve(io, raw)
       io.sync = false if io.is_a?(IO::Buffered)
       if io.is_a?(OpenSSL::SSL::Socket::Server)
         previous = io.read_timeout
@@ -71,10 +110,15 @@ module Kemal::HTTP2
           session = Session.new(self, io)
           @guard.synchronize do
             return if @stopping
+            @handshakes.delete(raw) if raw
             @sessions.add(session)
           end
           session.run
           return
+        end
+        @guard.synchronize do
+          return if @stopping
+          @handshakes.delete(raw) if raw
         end
       end
 
@@ -91,7 +135,11 @@ module Kemal::HTTP2
       rescue IO::Error | OpenSSL::SSL::Error
         # The peer may already have closed its side of the TLS connection.
       ensure
-        @guard.synchronize { @sessions.delete(session) } if session
+        @guard.synchronize do
+          @handshakes.delete(raw) if raw
+          @sessions.delete(session) if session
+          @connections -= 1
+        end
       end
     end
 

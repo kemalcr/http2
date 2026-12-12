@@ -17,6 +17,8 @@ fi
 "$compiler" build examples/server.cr --no-codegen
 node --check spec/client.mjs
 node --check bench/client.mjs
+node --check bench/headers.mjs
+node --check bench/soak.mjs
 if command -v shellcheck >/dev/null; then shellcheck script/check script/local-server; fi
 if command -v actionlint >/dev/null && [[ -d .github/workflows ]]; then actionlint .github/workflows/*.yml; fi
 "$compiler" spec
@@ -24,9 +26,21 @@ case "$version" in
   1.1[2-9].*|1.20.*) ;;
   *) SPEC_PARALLEL=1 "$compiler" spec ;;
 esac
+if [[ "${VARIANTS:-0}" == 1 ]]; then
+  "$compiler" spec -Dwithout_zlib
+  "$compiler" spec -Dwithout_mt
+fi
 if [[ "${RELEASE:-0}" == 1 ]]; then
   SPEC_PARALLEL=1 "$compiler" spec --release
 fi
 if [[ -n "${H2SPEC:-}" ]]; then
   script/local-server examples/server.cr "$H2SPEC" generic -t -k -S
+fi
+if [[ "${GO_INTEROP:-0}" == 1 ]]; then
+  if [[ -n "$(gofmt -l spec/interop.go)" ]]; then
+    echo "Run gofmt -w spec/interop.go" >&2
+    exit 1
+  fi
+  go vet spec/interop.go
+  script/local-server bench/server.cr go run spec/interop.go
 fi

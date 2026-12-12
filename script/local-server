@@ -32,7 +32,7 @@ for _ in {1..100}; do
   sleep 0.05
 done
 if [[ -z "$port" ]]; then cat "$work/server.log"; exit 1; fi
-"$@" -p "$port"
+SERVER_PID="$pid" "$@" -p "$port"
 kill -TERM "$pid"
 wait "$pid"
 pid=

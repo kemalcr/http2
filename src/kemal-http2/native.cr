@@ -61,6 +61,7 @@ lib LibKemalH2
   fun want_write = nghttp2_session_want_write(Session) : Int32
   fun consume_connection = nghttp2_session_consume_connection(Session, Size) : Int32
   fun consume_stream = nghttp2_session_consume_stream(Session, Int32, Size) : Int32
+  fun submit_headers = nghttp2_submit_headers(Session, UInt8, Int32, Void*, Field*, Size, Void*) : Int32
   fun respond = nghttp2_submit_response(Session, Int32, Field*, Size, Provider*) : Int32
   fun resume = nghttp2_session_resume_data(Session, Int32) : Int32
   fun reset = nghttp2_submit_rst_stream(Session, UInt8, Int32, UInt32) : Int32
