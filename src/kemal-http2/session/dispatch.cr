@@ -16,7 +16,7 @@ module Kemal::HTTP2
       expectation = stream.headers["expect"]?
       if expectation && expectation.downcase != "100-continue"
         @last_id = stream.id
-        stream.started = true
+        stream.start_dispatch
         respond(Headers.new(stream.id, [{":status", "417"}], true))
         return
       end
@@ -30,9 +30,9 @@ module Kemal::HTTP2
     end
 
     private def start_handler(stream, expectation)
-      @last_id = stream.id
-      stream.started = true
       @handlers.add(1)
+      @last_id = stream.id
+      stream.start_dispatch
       if expectation && !stream.received_end
         respond(Headers.new(stream.id, [{":status", "100"}], final: false, interim: true))
       end

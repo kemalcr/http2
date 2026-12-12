@@ -94,6 +94,14 @@ module Kemal::HTTP2
   end
 
   class Stream
+    # Owned by the session fiber. HTTP/2 wire state belongs to libnghttp2.
+    # Rejection can also happen after dispatch when trailers exceed the limit.
+    enum DispatchState
+      Pending
+      Started
+      Rejected
+    end
+
     getter id : Int32
     getter headers = HTTP::Headers.new
     property method = ""
@@ -101,8 +109,7 @@ module Kemal::HTTP2
     property scheme = ""
     property authority : String?
     @field_bytes = 0_i64
-    property started = false
-    getter rejected = false
+    getter dispatch_state = DispatchState::Pending
     property input : Input?
     property received_end = false
     property deferred = false
@@ -113,24 +120,29 @@ module Kemal::HTTP2
     def initialize(@id, @events : Channel(Event))
     end
 
+    def start_dispatch : Nil
+      raise IO::Error.new("Stream is no longer pending") unless @dispatch_state.pending?
+      @dispatch_state = DispatchState::Started
+    end
+
     # A reset is queued until the current batch of frames has been read.
     def reject
-      @rejected = true
+      @dispatch_state = DispatchState::Rejected
     end
 
     # Request headers and trailers share a budget. The slices are borrowed
     # from nghttp2 and are only valid for the duration of the callback.
     def receive_header(name : Bytes, value : Bytes, limit, &) : Int32
-      return 0 if @rejected
+      return 0 if @dispatch_state.rejected?
       @field_bytes += name.size.to_i64 + value.size + 32
       if @field_bytes > limit
-        @rejected = true
+        reject
         # Select CANCEL before asking nghttp2 to stop callbacks for this
         # block. It still maintains the connection's HPACK state.
         yield LibKemalH2::CANCEL
         return LibKemalH2::TEMPORAL_CALLBACK_FAILURE
       end
-      return 0 if @started # Trailers never overwrite request metadata.
+      return 0 if @dispatch_state.started? # Trailers never overwrite request metadata.
       key = String.new(name)
       text = String.new(value)
       case key

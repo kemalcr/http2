@@ -69,6 +69,21 @@ describe Kemal::HTTP2::Input do
 end
 
 describe Kemal::HTTP2::Stream do
+  it "never dispatches rejected streams or a second handler for trailers" do
+    stream = Kemal::HTTP2::Stream.new(1, Channel(Kemal::HTTP2::Event).new)
+    stream.dispatch_state.pending?.should be_true
+    stream.reject
+    expect_raises(IO::Error) { stream.start_dispatch }
+    stream.dispatch_state.rejected?.should be_true
+
+    active = Kemal::HTTP2::Stream.new(3, Channel(Kemal::HTTP2::Event).new)
+    active.start_dispatch
+    active.receive_header("x-trailer".to_slice, "value".to_slice, 1024) { fail "unexpected reset" }
+    active.headers.has_key?("x-trailer").should be_false
+    expect_raises(IO::Error) { active.start_dispatch }
+    active.dispatch_state.started?.should be_true
+  end
+
   it "accepts the exact header budget and reports a stream-local failure only once" do
     stream = Kemal::HTTP2::Stream.new(1, Channel(Kemal::HTTP2::Event).new)
     codes = [] of UInt32
@@ -79,8 +94,9 @@ describe Kemal::HTTP2::Stream do
     stream.headers["x-id"].should eq("42")
     codes.should be_empty
 
-    stream.started = true
+    stream.start_dispatch
     result = stream.receive_header(name, value, limit) { |code| codes << code }
+    stream.dispatch_state.rejected?.should be_true
     result.should eq(LibKemalH2::TEMPORAL_CALLBACK_FAILURE)
     stream.receive_header(name, value, limit) { |code| codes << code }.should eq(0)
     codes.should eq([LibKemalH2::CANCEL])
