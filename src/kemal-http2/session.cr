@@ -4,6 +4,9 @@ module Kemal::HTTP2
   class Session
     @native = Pointer(Void).null
     @streams = {} of Int32 => Stream
+    # A stream may close while its application fiber is still running.
+    # Only the session admits work. Workers release their own slots.
+    @handlers = Atomic(Int32).new(0)
     @events = Channel(Event).new(16)
     @stop = Channel(Nil).new
     @abort = Channel(Nil).new
@@ -203,6 +206,10 @@ module Kemal::HTTP2
       yield
       0
     rescue ex
+      callback_failure(ex)
+    end
+
+    private def callback_failure(ex)
       @fatal = ex
       LibKemalH2::CALLBACK_ERROR
     end
@@ -229,7 +236,7 @@ module Kemal::HTTP2
         LibKemalH2.manual_flow(opt, 1)
         LibKemalH2.on_header(cb, ->(_s, frame, name, n, value, v, _flags, user) {
           owner = Box(Session).unbox(user)
-          owner.callback { owner.header(frame.value.id, name, n, value, v) }
+          owner.header(frame.value.id, name, n, value, v)
         })
         LibKemalH2.on_frame(cb, ->(_s, frame, user) {
           owner = Box(Session).unbox(user)
@@ -302,25 +309,13 @@ module Kemal::HTTP2
       false
     end
 
-    def header(id, name, n, value, v)
+    def header(id, name, n, value, v) : Int32
       stream = @streams[id] ||= Stream.new(id, @events)
-      return if stream.rejected
-      stream.field_bytes += n.to_i + v.to_i + 32
-      if stream.field_bytes > @server.max_headers_size
-        stream.rejected = true
-        reset(id, LibKemalH2::CANCEL)
-        return
+      stream.receive_header(Bytes.new(name, n.to_i), Bytes.new(value, v.to_i), @server.max_headers_size) do |code|
+        reset(id, code)
       end
-      return if stream.started # Trailers never overwrite request metadata.
-      key = String.new(name, n.to_i)
-      text = String.new(value, v.to_i)
-      case key
-      when ":method"    then stream.method = text
-      when ":path"      then stream.path = text
-      when ":authority" then stream.authority = text
-      else
-        stream.headers.add(key, text) unless key.starts_with?(':')
-      end
+    rescue ex
+      callback_failure(ex)
     end
 
     def frame(frame)
@@ -338,7 +333,8 @@ module Kemal::HTTP2
         stream.input.try &.finish
       end
       return if stream.started
-      if @draining || @stop.closed? || @streams.size > @server.max_streams
+      limit = @server.max_streams
+      if @draining || @stop.closed? || @streams.size > limit || @handlers.get >= limit
         reset(stream.id, LibKemalH2::REFUSED_STREAM)
         return
       end
@@ -352,7 +348,8 @@ module Kemal::HTTP2
         send_continue(stream.id) unless stream.received_end
       end
       stream.input = Input.new(stream.id, @events) unless stream.received_end
-      @server.dispatch_stream(stream, @socket.remote_address, @socket.local_address)
+      @handlers.add(1)
+      @server.dispatch_stream(stream, @socket.remote_address, @socket.local_address) { @handlers.sub(1) }
     end
 
     def data(id, bytes)

@@ -99,9 +99,9 @@ module Kemal::HTTP2
     property method = ""
     property path = ""
     property authority : String?
-    property field_bytes = 0
+    @field_bytes = 0_i64
     property started = false
-    property rejected = false
+    getter rejected = false
     property input : Input?
     property received_end = false
     property deferred = false
@@ -110,6 +110,31 @@ module Kemal::HTTP2
     @sent = Channel(Nil).new(1)
 
     def initialize(@id, @events : Channel(Event))
+    end
+
+    # Request headers and trailers share a budget. The slices are borrowed
+    # from nghttp2 and are only valid for the duration of the callback.
+    def receive_header(name : Bytes, value : Bytes, limit, &) : Int32
+      return 0 if @rejected
+      @field_bytes += name.size.to_i64 + value.size + 32
+      if @field_bytes > limit
+        @rejected = true
+        # Select CANCEL before asking nghttp2 to stop callbacks for this
+        # block. It still maintains the connection's HPACK state.
+        yield LibKemalH2::CANCEL
+        return LibKemalH2::TEMPORAL_CALLBACK_FAILURE
+      end
+      return 0 if @started # Trailers never overwrite request metadata.
+      key = String.new(name)
+      text = String.new(value)
+      case key
+      when ":method"    then @method = text
+      when ":path"      then @path = text
+      when ":authority" then @authority = text
+      else
+        @headers.add(key, text) unless key.starts_with?(':')
+      end
+      0
     end
 
     def submit(fields, final)

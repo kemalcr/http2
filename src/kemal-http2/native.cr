@@ -70,6 +70,8 @@ lib LibKemalH2
   fun goaway = nghttp2_submit_goaway(Session, UInt8, Int32, UInt32, UInt8*, Size) : Int32
   fun strerror = nghttp2_strerror(Int32) : UInt8*
 
+  TEMPORAL_CALLBACK_FAILURE = -521
+
   DEFERRED           =  -508
   CALLBACK_ERROR     =  -902
   END_STREAM         =  1_u8

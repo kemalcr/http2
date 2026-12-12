@@ -149,6 +149,29 @@ get "/empty" do |env|
   ""
 end
 
+# Model application cleanup that continues after the response has ended.
+# A separate HTTP/1.1 request releases the handlers, one at a time or all.
+cleanup = Channel(Nil).new
+sse "/cleanup" do |stream, env|
+  stream.send("done")
+  stream.close
+  select
+  when cleanup.receive?
+  when timeout(5.seconds)
+    raise "Timed out waiting for cleanup"
+  end
+end
+
+post "/cleanup/one" do
+  cleanup.send(nil)
+  "released"
+end
+
+post "/cleanup/all" do
+  cleanup.close
+  "released"
+end
+
 resume = Channel(Nil).new(1)
 
 get "/resume" do
@@ -198,7 +221,8 @@ describe Kemal::HTTP2 do
         Kemal.config.logging = false
         Kemal.config.shutdown_timeout = 500.milliseconds
         Kemal.config.max_request_body_size = 1_048_576
-        server = Kemal::HTTP2.enable(tls, max_streams: 64, idle_timeout: 1.second, stream_timeout: 2.seconds)
+        server = Kemal::HTTP2.enable(tls, max_streams: 16, idle_timeout: 1.second, stream_timeout: 2.seconds)
+        server.max_headers_size = 1024
         address = server.bind_tls("127.0.0.1", 0, tls)
         expect_raises(ArgumentError) { Kemal::HTTP2.enable(tls) }
 

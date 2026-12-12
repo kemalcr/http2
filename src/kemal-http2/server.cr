@@ -144,8 +144,14 @@ module Kemal::HTTP2
     end
 
     # :nodoc:
-    def dispatch_stream(stream, remote, local)
-      spawn handle_stream(stream, remote, local)
+    def dispatch_stream(stream, remote, local, &finished : ->)
+      spawn do
+        begin
+          handle_stream(stream, remote, local)
+        ensure
+          finished.call
+        end
+      end
     end
 
     private def handle_stream(stream, remote, local)

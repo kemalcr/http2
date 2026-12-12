@@ -86,7 +86,7 @@ Override individual settings with named arguments to `Kemal::HTTP2.enable`.
 | Option | Default | Scope |
 | --- | --- | --- |
 | `max_connections` | `nil` | Optional socket limit across all listeners on the server |
-| `max_streams` | `100` | Concurrent streams per HTTP/2 connection |
+| `max_streams` | `100` | Per connection, caps both open HTTP/2 streams and running handlers, including handlers still running after a reset |
 | `idle_timeout` | `60.seconds` | Idle HTTP/2 connection with no open streams |
 | `stream_timeout` | `120.seconds` | Stream without protocol progress, also the HTTP/2 socket write timeout |
 | `handshake_timeout` | `10.seconds` | Socket read and write timeout during TLS negotiation |
@@ -96,6 +96,11 @@ counts from acceptance through close, including TLS negotiation, HTTP/2
 and HTTP/1.1. At capacity, the server closes additional sockets before TLS
 negotiation. No HTTP response can be sent at this point. The default leaves
 admission control to the deployment.
+
+A handler occupies a slot until it returns, even if its response has
+finished or the client has cancelled the stream. While all handler slots
+are occupied, new streams on that connection receive `REFUSED_STREAM`.
+Use application deadlines for work independent of stream I/O.
 
 Timeouts must be positive. The session checks inactivity once per second.
 Send SSE heartbeats more frequently than the stream timeout. Set the

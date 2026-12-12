@@ -67,3 +67,23 @@ describe Kemal::HTTP2::Input do
     end
   end
 end
+
+describe Kemal::HTTP2::Stream do
+  it "accepts the exact header budget and reports a stream-local failure only once" do
+    stream = Kemal::HTTP2::Stream.new(1, Channel(Kemal::HTTP2::Event).new)
+    codes = [] of UInt32
+    name = "x-id".to_slice
+    value = "42".to_slice
+    limit = name.size + value.size + 32
+    stream.receive_header(name, value, limit) { |code| codes << code }.should eq(0)
+    stream.headers["x-id"].should eq("42")
+    codes.should be_empty
+
+    stream.started = true
+    result = stream.receive_header(name, value, limit) { |code| codes << code }
+    result.should eq(LibKemalH2::TEMPORAL_CALLBACK_FAILURE)
+    stream.receive_header(name, value, limit) { |code| codes << code }.should eq(0)
+    codes.should eq([LibKemalH2::CANCEL])
+    stream.headers.get("x-id").should eq(["42"])
+  end
+end

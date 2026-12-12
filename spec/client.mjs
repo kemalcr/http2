@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
-import { connect } from "node:http2";
+import { connect, constants } from "node:http2";
 import { request as https } from "node:https";
 import { gunzipSync } from "node:zlib";
 import { once } from "node:events";
@@ -77,6 +77,46 @@ try {
     console.log(`${version} routes passed`);
   }
 
+  // The response is complete on the wire while application cleanup still
+  // owns a handler slot. Other connections must remain independent.
+  const slots = session.remoteSettings.maxConcurrentStreams;
+  assert.equal(slots, 16);
+  assert.equal(session.remoteSettings.maxHeaderListSize, 1024);
+  try {
+    for (let i = 0; i < slots; i++) {
+      assert.equal((await h2("/cleanup")).data, "data: done\n\n");
+    }
+    const busy = session.request({ ":path": "/" });
+    busy.resume();
+    const [failure] = await once(busy, "error");
+    assert.equal(failure.code, "ERR_HTTP2_STREAM_ERROR");
+    assert.equal(busy.rstCode, constants.NGHTTP2_REFUSED_STREAM);
+    assert.equal((await h1("/cleanup/one", "POST")).data, "released");
+    assert.equal((await h2("/")).data, "HTTP/2.0");
+  } finally {
+    assert.equal((await h1("/cleanup/all", "POST")).data, "released");
+  }
+  console.log("Handler slots survive response completion and return on handler exit");
+
+  // Use a small server-side header budget to exercise both callbacks with
+  // ordinary metadata. Trailers count against the same request budget.
+  for (const trailers of [false, true]) {
+    const metadata = { "x-note": "a".repeat(900) };
+    const stream = trailers
+      ? session.request({ ":method": "POST", ":path": "/echo" }, { waitForTrailers: true })
+      : session.request({ ":path": "/", ...metadata });
+    const closed = once(stream, "close");
+    if (trailers) {
+      stream.once("wantTrailers", () => stream.sendTrailers(metadata));
+      stream.end("hello");
+    }
+    stream.resume();
+    await closed;
+    assert.equal(stream.rstCode, constants.NGHTTP2_CANCEL);
+    assert.equal((await h2("/")).data, "HTTP/2.0");
+  }
+  console.log("Header and trailer limits preserve the session");
+
   const asset = "0123456789abcdef".repeat(8192);
   const range = await h2("/asset", "GET", undefined, undefined, { range: "bytes=101-70104" });
   assert.equal(range.status, 206);
@@ -150,7 +190,6 @@ try {
     assert.equal(headers[field], undefined);
   }
 
-  assert.equal(session.remoteSettings.maxConcurrentStreams, 64);
   // Do not send the first DATA until the server gives permission.
   const waiting = session.request({ ":method": "POST", ":path": "/echo", expect: "100-continue" });
   const [interim] = await once(waiting, "headers");
