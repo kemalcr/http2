@@ -312,18 +312,23 @@ describe Kemal::HTTP2 do
         server.active_handlers.should eq(0)
         Kemal::InitHandler::INSTANCE.in_flight.should eq(0)
         result.receive.should be_true
-        2.times do
-          select
-          when path = spooled.receive
-            File.exists?(path).should be_false
-          else
-            fail "Expected multipart uploads to reach the before filter"
+        scenario = ENV["H2_SCENARIO"]?
+        if !scenario || scenario == "multipart"
+          2.times do
+            select
+            when path = spooled.receive
+              File.exists?(path).should be_false
+            else
+              fail "Expected multipart uploads to reach the before filter"
+            end
           end
         end
-        select
-        when forced.receive
-        when timeout(1.second)
-          fail "Shutdown did not release the blocked writer"
+        if !scenario || scenario == "shutdown"
+          select
+          when forced.receive
+          when timeout(1.second)
+            fail "Shutdown did not release the blocked writer"
+          end
         end
       ensure
         key.delete

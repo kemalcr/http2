@@ -221,6 +221,12 @@ CRYSTAL=/path/to/crystal-1.12.0 FORMAT=0 script/check
 H2SPEC=/path/to/h2spec RELEASE=1 script/check
 ```
 
+To run one TLS scenario, set `H2_SCENARIO` to a name from
+[`spec/client.mjs`](spec/client.mjs), for example
+`H2_SCENARIO=admission crystal spec spec/server_spec.cr`. Each Node test
+uses a fresh HTTP/2 session on the shared listener. Shutdown runs last.
+Leave the variable unset for full validation.
+
 The default command checks dependencies, formatting, the example and
 integration specs. Crystal 1.21+ also runs with four workers. Use the current
 compiler for formatting. The test server uses a temporary certificate and

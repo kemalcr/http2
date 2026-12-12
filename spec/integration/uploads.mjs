@@ -1,0 +1,50 @@
+import assert from "node:assert/strict";
+import { once } from "node:events";
+
+export default async function uploads({ session, h2 }) {
+  // Do not send the first DATA until the server gives permission.
+  const waiting = session.request({ ":method": "POST", ":path": "/echo", expect: "100-continue" });
+  const [interim] = await once(waiting, "headers");
+  assert.equal(interim[":status"], 100);
+  waiting.end("continued");
+  const [final] = await once(waiting, "response");
+  assert.equal(final[":status"], 200);
+  let echoed = "";
+  for await (const part of waiting) echoed += part;
+  assert.equal(echoed, "continued");
+  const unsupported = await h2("/echo", "POST", "", undefined, { expect: "custom-expectation" });
+  assert.equal(unsupported.status, 417);
+  console.log("100 Continue and final response handling passed");
+
+  const upload = "0123456789abcdef".repeat(32768);
+  assert.equal((await h2("/echo", "POST", upload)).data, upload);
+  assert.equal((await h2("/size", "POST", upload.repeat(2))).data, "1048576");
+  assert.equal((await h2("/size", "POST", upload.repeat(2) + "x")).status, 413);
+  assert.equal((await h2("/")).data, "HTTP/2.0");
+  console.log("Upload flow control and Kemal body limit passed");
+
+  // Hold the request side open until the response is complete.
+  const early = session.request({ ":method": "POST", ":path": "/early" });
+  early.write("partial");
+  const [declined] = await once(early, "response");
+  assert.equal(declined[":status"], 413);
+  let message = "";
+  for await (const chunk of early) message += chunk;
+  assert.equal(message, "upload declined");
+  assert.equal(early.rstCode, 0);
+
+  // Multiple bidirectional transfers share one connection and exceed both
+  // the stream and connection windows. Each has a distinct binary payload.
+  await Promise.all(Array.from({ length: 8 }, async (_, i) => {
+    const payload = Buffer.alloc(131073 + i);
+    for (let n = 0; n < payload.length; n++) payload[n] = (n + i) & 255;
+    const copy = session.request({ ":method": "POST", ":path": "/copy", "content-length": payload.length });
+    copy.end(payload);
+    const [response] = await once(copy, "response");
+    assert.equal(response[":status"], 200);
+    const received = [];
+    for await (const chunk of copy) received.push(chunk);
+    assert.deepEqual(Buffer.concat(received), payload);
+  }));
+  console.log("Early response and concurrent binary transfers passed");
+}

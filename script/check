@@ -15,7 +15,7 @@ if [[ "${FORMAT:-1}" == 1 ]]; then
   "$compiler" tool format --check src spec examples bench
 fi
 "$compiler" build examples/server.cr --no-codegen
-node --check spec/client.mjs
+for client in spec/client.mjs spec/integration/*.mjs; do node --check "$client"; done
 node --check spec/support/check-report.mjs
 node --check bench/client.mjs
 node --check bench/headers.mjs
