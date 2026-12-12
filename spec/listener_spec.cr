@@ -5,6 +5,13 @@ private class ListenerHandler
   include HTTP::Handler
 
   def call(context : HTTP::Server::Context)
+    if context.request.path == "/upgrade"
+      context.response.status_code = 101
+      context.response.headers["Connection"] = "Upgrade"
+      context.response.headers["Upgrade"] = "test"
+      context.response.upgrade { |io| io.read_byte }
+      return
+    end
     context.response.print "ok"
   end
 end
@@ -17,8 +24,9 @@ private def wait_for_listener(&)
   end
 end
 
-private def with_listener(handshake_timeout = 10.seconds, *, tls = true, &)
-  server = Kemal::HTTP2::Server.new(ListenerHandler.new, max_connections: 1, handshake_timeout: handshake_timeout)
+private def with_listener(handshake_timeout = 10.seconds, *, tls = true, fallback_timeout = nil, &)
+  server = Kemal::HTTP2::Server.new(ListenerHandler.new, max_connections: 1,
+    handshake_timeout: handshake_timeout, fallback_timeout: fallback_timeout)
   address = if tls
               server.bind_tls("127.0.0.1", 0, OpenSSL::SSL::Context::Server.new)
             else
@@ -47,8 +55,22 @@ end
 describe Kemal::HTTP2::Server do
   it "validates connection and stream limits" do
     expect_raises(ArgumentError) { Kemal::HTTP2::Server.new(ListenerHandler.new, max_connections: 0) }
+    expect_raises(ArgumentError) { Kemal::HTTP2::Server.new(ListenerHandler.new, max_handlers: 0) }
     expect_raises(ArgumentError) { Kemal::HTTP2::Server.new(ListenerHandler.new, max_streams: 0) }
     expect_raises(ArgumentError) { Kemal::HTTP2::Server.new(ListenerHandler.new, handshake_timeout: 0.seconds) }
+    expect_raises(ArgumentError) { Kemal::HTTP2::Server.new(ListenerHandler.new, fallback_timeout: 0.seconds) }
+  end
+
+  it "applies listener TLS options without relaxing a TLS 1.3-only policy" do
+    tls = OpenSSL::SSL::Context::Server.new
+    required = LibSSL::Options.flags(NO_SSL_V3, NO_TLS_V1, NO_TLS_V1_1, NO_COMPRESSION)
+    {% if LibSSL::Options.has_constant?(:NO_RENEGOTIATION) %}
+      required |= LibSSL::Options::NO_RENEGOTIATION
+    {% end %}
+    tls.remove_options(required)
+    tls.add_options(LibSSL::Options::NO_TLS_V1_2)
+    Kemal::HTTP2::Transport.configure(tls)
+    tls.options.includes?(required | LibSSL::Options::NO_TLS_V1_2).should be_true
   end
 
   it "reserves a connection slot before TLS and interrupts the handshake on stop" do
@@ -86,6 +108,40 @@ describe Kemal::HTTP2::Server do
         server.close
         socket.read_byte.should be_nil
         wait_for_listener { server.active_connections.zero? }
+      end
+    end
+  end
+
+  it "holds the HTTP/1.1 handler slot through an upgrade" do
+    with_listener(tls: false) do |server, address|
+      TCPSocket.open(address.address, address.port) do |socket|
+        socket.read_timeout = 2.seconds
+        socket << "GET /upgrade HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n"
+        socket.flush
+        socket.gets.not_nil!.should start_with("HTTP/1.1 101")
+        until socket.gets.not_nil!.empty?
+        end
+        server.active_handlers.should eq(1)
+        socket << "x"
+        socket.flush
+        socket.read_byte.should be_nil
+        wait_for_listener { server.active_handlers.zero? }
+      end
+    end
+  end
+
+  it "reclaims an idle HTTP/1.1 connection and admits a new request" do
+    with_listener(tls: false, fallback_timeout: 250.milliseconds) do |server, address|
+      2.times do
+        TCPSocket.open(address.address, address.port) do |socket|
+          socket.read_timeout = 2.seconds
+          socket << "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+          socket.flush
+          HTTP::Client::Response.from_io(socket).body.should eq("ok")
+          socket.read_byte.should be_nil
+          wait_for_listener { server.active_connections.zero? }
+          server.active_handlers.should eq(0)
+        end
       end
     end
   end

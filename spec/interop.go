@@ -65,6 +65,11 @@ func exercise(url string, roots *x509.CertPool, version uint16) error {
 		ExpectContinueTimeout: 3 * time.Second,
 	}
 	defer transport.CloseIdleConnections()
+	if version == tls.VersionTLS12 {
+		// Exercise the mandatory HTTP/2 combination from RFC 9113 §9.2.2.
+		transport.TLSClientConfig.CipherSuites = []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256}
+		transport.TLSClientConfig.CurvePreferences = []tls.CurveID{tls.CurveP256}
+	}
 	client := &http.Client{Transport: transport, Timeout: 10 * time.Second}
 	for i := 0; i < 3; i++ {
 		data := bytes.Repeat([]byte{0x00, byte(i), 0xff, 0x41}, 65537)

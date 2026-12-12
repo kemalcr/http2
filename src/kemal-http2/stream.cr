@@ -113,6 +113,11 @@ module Kemal::HTTP2
     def initialize(@id, @events : Channel(Event))
     end
 
+    # A reset is queued until the current batch of frames has been read.
+    def reject
+      @rejected = true
+    end
+
     # Request headers and trailers share a budget. The slices are borrowed
     # from nghttp2 and are only valid for the duration of the callback.
     def receive_header(name : Bytes, value : Bytes, limit, &) : Int32

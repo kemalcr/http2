@@ -17,6 +17,13 @@ module Kemal::HTTP2
     private ALPN = "\x02h2\x08http/1.1"
 
     def self.configure(tls : OpenSSL::SSL::Context::Server)
+      # RFC 9113 §9.2. Apply to the dedicated listener before ALPN. Only
+      # add restrictions so a TLS 1.3-only context stays TLS 1.3-only.
+      required = LibSSL::Options.flags(NO_SSL_V3, NO_TLS_V1, NO_TLS_V1_1, NO_COMPRESSION)
+      {% if LibSSL::Options.has_constant?(:NO_RENEGOTIATION) %}
+        required |= LibSSL::Options::NO_RENEGOTIATION
+      {% end %}
+      tls.add_options(required)
       LibSSL.ssl_ctx_set_alpn_select_cb(tls, ->(_ssl, output, length, input, size, _data) {
         result = LibSSL.ssl_select_next_proto(output, length, ALPN.to_unsafe, ALPN.bytesize, input, size)
         result == LibSSL::OPENSSL_NPN_NEGOTIATED ? LibSSL::SSL_TLSEXT_ERR_OK : LibSSL::SSL_TLSEXT_ERR_ALERT_FATAL

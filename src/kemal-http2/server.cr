@@ -1,12 +1,15 @@
 module Kemal::HTTP2
   class Server < HTTP::Server
     getter max_connections : Int32?
+    getter max_handlers : Int32?
     getter max_streams : Int32
     getter idle_timeout : Time::Span
     getter stream_timeout : Time::Span
     getter handshake_timeout : Time::Span
+    getter fallback_timeout : Time::Span?
     @guard = Lock.new
     @connections = 0
+    @handlers = 0
     @handshakes = Set(IO).new
     @sessions = Set(Session).new
     @fallback = {} of Fiber => Fallback
@@ -26,13 +29,17 @@ module Kemal::HTTP2
 
     def initialize(@handler : HTTP::Handler, @max_streams = 100,
                    @idle_timeout = 60.seconds, @stream_timeout = 120.seconds,
-                   @handshake_timeout = 10.seconds, @max_connections = nil)
+                   @handshake_timeout = 10.seconds, @max_connections = nil,
+                   @max_handlers = nil, @fallback_timeout = nil)
       if (limit = @max_connections) && limit <= 0
         raise ArgumentError.new("max_connections must be positive")
       end
+      if (limit = @max_handlers) && limit <= 0
+        raise ArgumentError.new("max_handlers must be positive")
+      end
       raise ArgumentError.new("max_streams must be positive") unless @max_streams > 0
-      {@idle_timeout, @stream_timeout, @handshake_timeout}.each do |duration|
-        raise ArgumentError.new("timeouts must be positive") unless duration > Time::Span.zero
+      {@idle_timeout, @stream_timeout, @handshake_timeout, @fallback_timeout}.each do |duration|
+        raise ArgumentError.new("timeouts must be positive") if duration && duration <= Time::Span.zero
       end
       super(->handle_fallback(HTTP::Server::Context))
     end
@@ -48,6 +55,29 @@ module Kemal::HTTP2
 
     def active_sessions : Int32
       @guard.synchronize { @sessions.size }
+    end
+
+    # Includes application work still running after an HTTP/2 disconnect.
+    def active_handlers : Int32
+      @guard.synchronize { @handlers }
+    end
+
+    # Caller holds @guard. HTTP/1.1 upgrades keep the slot until teardown.
+    private def admit_handler? : Bool
+      limit = @max_handlers
+      return false if @stopping || (limit && @handlers >= limit)
+      @handlers += 1
+      true
+    end
+
+    # :nodoc:
+    def reserve_handler : Bool
+      @guard.synchronize { admit_handler? }
+    end
+
+    # :nodoc:
+    def release_handler : Nil
+      @guard.synchronize { @handlers -= 1 }
     end
 
     def close : Nil
@@ -136,6 +166,14 @@ module Kemal::HTTP2
         end
       end
 
+      # Keep stricter listener timeouts. These apply to blocking socket I/O
+      # between requests, during processing and after HTTP/1.1 upgrades.
+      if duration = @fallback_timeout
+        if io.is_a?(Socket) || io.is_a?(OpenSSL::SSL::Socket::Server)
+          io.read_timeout = Math.min(io.read_timeout || duration, duration)
+          io.write_timeout = Math.min(io.write_timeout || duration, duration)
+        end
+      end
       @guard.synchronize do
         return if @stopping
         @handshakes.delete(raw) if raw
@@ -157,7 +195,9 @@ module Kemal::HTTP2
         @guard.synchronize do
           @handshakes.delete(raw) if raw
           @sessions.delete(session) if session
-          @fallback.delete(Fiber.current) unless session
+          if client = @fallback.delete(Fiber.current)
+            @handlers -= 1 if client.busy
+          end
           @connections -= 1
         end
       end
@@ -165,8 +205,10 @@ module Kemal::HTTP2
 
     private def handle_fallback(context : HTTP::Server::Context) : Nil
       client = @guard.synchronize do
-        if @stopping
+        unless admit_handler?
           context.response.status_code = 503
+          context.response.headers["Connection"] = "close"
+          context.response.content_length = 0
           return
         end
         current = @fallback[Fiber.current]
@@ -180,7 +222,10 @@ module Kemal::HTTP2
       # Keep the socket busy through the final buffered write.
       context.response.close
       client.io.flush
-      @guard.synchronize { client.busy = false }
+      @guard.synchronize do
+        client.busy = false
+        @handlers -= 1
+      end
     end
 
     # :nodoc:

@@ -31,13 +31,14 @@ async function snapshot(phase, count, handlers) {
   let stats;
   for (let retry = 0; retry < 30; retry++) {
     stats = await collect();
-    if (stats.connections === count && stats.handlers === handlers) break;
+    if (stats.connections === count && stats.handlers === handlers && stats.admitted === handlers) break;
     await sleep(100);
   }
   assert.equal(stats.connections, count);
   assert.equal(stats.sessions, count);
   assert.equal(stats.handshakes, 0);
   assert.equal(stats.handlers, handlers);
+  assert.equal(stats.admitted, handlers);
   // Let the one-shot HTTP/1.1 control socket close before checking FDs.
   await sleep(100);
   const processStats = sampleProcess(false);

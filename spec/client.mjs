@@ -93,6 +93,45 @@ try {
     assert.equal(busy.rstCode, constants.NGHTTP2_REFUSED_STREAM);
     assert.equal((await h1("/cleanup/one", "POST")).data, "released");
     assert.equal((await h2("/")).data, "HTTP/2.0");
+
+    // One slot on this connection is free. Count a handler still cleaning
+    // up on a disconnected session and a live HTTP/1.1 upload against the
+    // server-wide limit of 17, with 15 handlers still on this session.
+    const other = connect(origin, tls);
+    try {
+      const done = other.request({ ":path": "/cleanup" });
+      const [response] = await once(done, "response");
+      assert.equal(response[":status"], 200);
+      done.resume();
+      await once(done, "end");
+      const closed = once(other, "close");
+      other.close();
+      await closed;
+    } finally {
+      other.destroy();
+    }
+    const held = https(origin + "/hold", { ...tls, agent: false, method: "POST" });
+    try {
+      held.write("held");
+      const [reply] = await once(held, "response");
+      assert.equal(reply.statusCode, 200);
+      const extra = session.request({ ":method": "POST", ":path": "/echo", expect: "100-continue" });
+      extra.on("headers", () => assert.fail("Received 100 before admission"));
+      await assert.rejects(once(extra, "response"), { code: "ERR_HTTP2_STREAM_ERROR" });
+      assert.equal(extra.rstCode, constants.NGHTTP2_REFUSED_STREAM);
+      const full = await h1("/");
+      assert.equal(full.status, 503);
+      assert.equal(full.headers.connection, "close");
+      assert.equal(full.data, "");
+      held.end();
+      let body = "";
+      for await (const chunk of reply) body += chunk;
+      assert.equal(body, "readyheld");
+    } finally {
+      held.destroy();
+    }
+    assert.equal((await h2("/")).data, "HTTP/2.0");
+    console.log("HTTP/1.1 and HTTP/2 share handler capacity across disconnects");
   } finally {
     assert.equal((await h1("/cleanup/all", "POST")).data, "released");
   }
@@ -321,7 +360,17 @@ try {
   assert.match((await h2("/cancelled")).data, /^reader-(eof|reset)$/);
   console.log("Cancellation released the upload reader");
 
-  // One idle connection and one zero-window download time out independently.
+  // Idle HTTP/1.1 and HTTP/2 connections and a paused download time out
+  // independently while the main HTTP/2 session remains usable.
+  const idleAgent = new Agent({ keepAlive: true, maxSockets: 1 });
+  const idleRequest = https(origin + "/", { ...tls, agent: idleAgent });
+  idleRequest.end();
+  const [idleReply] = await once(idleRequest, "response");
+  assert.equal(idleReply.httpVersion, "1.1");
+  assert.equal(idleReply.headers.connection, "keep-alive");
+  const fallbackExpired = once(idleReply.socket, "close");
+  idleReply.resume();
+  await once(idleReply, "end");
   const idle = connect(origin, tls);
   const deadlineClient = connect(origin, { ...tls, settings: { initialWindowSize: 0 } });
   const idleGoaway = once(idle, "goaway");
@@ -331,7 +380,7 @@ try {
     await once(blocked, "response");
     const keepAlive = setInterval(() => session.ping(() => {}), 200);
     try {
-      const [[reason, lastId]] = await Promise.all([idleGoaway, reset]);
+      const [[reason, lastId]] = await Promise.all([idleGoaway, reset, fallbackExpired]);
       assert.equal(reason, 0);
       assert.equal(lastId, 0);
       assert.equal(blocked.rstCode, 8);
@@ -340,6 +389,7 @@ try {
       clearInterval(keepAlive);
     }
   } finally {
+    idleAgent.destroy();
     idle.destroy();
     deadlineClient.destroy();
   }

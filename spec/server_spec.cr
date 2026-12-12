@@ -201,6 +201,12 @@ post "/cleanup/all" do
   "released"
 end
 
+post "/hold" do |env|
+  env.response.print "ready"
+  env.response.flush
+  env.request.body.not_nil!.gets_to_end
+end
+
 resume = Channel(Nil).new(1)
 
 get "/resume" do
@@ -262,7 +268,8 @@ describe Kemal::HTTP2 do
         Kemal.config.logging = false
         Kemal.config.shutdown_timeout = 500.milliseconds
         Kemal.config.max_request_body_size = 1_048_576
-        server = Kemal::HTTP2.enable(tls, max_streams: 16, idle_timeout: 1.second, stream_timeout: 2.seconds)
+        server = Kemal::HTTP2.enable(tls, max_streams: 16, max_handlers: 17,
+          idle_timeout: 1.second, stream_timeout: 2.seconds, fallback_timeout: 1.second)
         server.max_headers_size = 1024
         address = server.bind_tls("127.0.0.1", 0, tls)
         expect_raises(ArgumentError) { Kemal::HTTP2.enable(tls) }
@@ -281,6 +288,7 @@ describe Kemal::HTTP2 do
         server.closed?.should be_true
         server.active_sessions.should eq(0)
         server.active_connections.should eq(0)
+        server.active_handlers.should eq(0)
         Kemal::InitHandler::INSTANCE.in_flight.should eq(0)
         result.receive.should be_true
         2.times do

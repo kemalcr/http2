@@ -6,8 +6,9 @@ require "../src/kemal-http2"
 
 Kemal.config.logging = false
 Kemal.config.serve_static = false
+delay = ENV.fetch("DELAY_MS", "2").to_i.milliseconds
 get "/work/:id" do |env|
-  sleep 2.milliseconds
+  sleep delay if delay > Time::Span.zero
   "result-#{env.params.url["id"]}"
 end
 

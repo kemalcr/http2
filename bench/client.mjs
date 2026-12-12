@@ -2,64 +2,86 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { readFileSync } from "node:fs";
 import { connect } from "node:http2";
-import { Agent, get } from "node:https";
+import { Agent, request as https } from "node:https";
 
 const port = Number(process.argv.at(-1));
 const tls = { ca: readFileSync(process.env.TLS_CERT), servername: "localhost" };
 const count = Number(process.env.REQUESTS || 2000);
 const concurrency = Number(process.env.CONCURRENCY || 16);
-assert.ok(Number.isInteger(count) && count > 0);
-assert.ok(Number.isInteger(concurrency) && concurrency > 0 && concurrency <= 100);
+const sessions = Number(process.env.H2_SESSIONS || 1);
+const trials = Number(process.env.TRIALS || 1);
+const h2Only = process.env.H2_ONLY === "1";
+const echoBytes = Number(process.env.ECHO_BYTES || 0);
+assert.ok(Number.isSafeInteger(echoBytes) && echoBytes >= 0);
+assert.ok(Number.isSafeInteger(count) && count >= concurrency);
+assert.ok(Number.isInteger(trials) && trials > 0);
+assert.ok(Number.isInteger(sessions) && sessions > 0 && sessions <= concurrency);
+assert.ok(Number.isInteger(concurrency) && concurrency > 0 && concurrency <= 100 * sessions);
 const h1 = new Agent({ keepAlive: true, maxSockets: concurrency });
-const h2 = connect(`https://127.0.0.1:${port}`, tls);
+const h2 = Array.from({ length: sessions }, () => connect(`https://127.0.0.1:${port}`, tls));
 const connections = new Set();
 const deadline = setTimeout(() => { console.error("Benchmark timed out"); process.exit(1); }, 180000);
 
-async function request(protocol, id) {
-  const path = `/work/${id}`;
+async function request(protocol, id, worker) {
+  const path = echoBytes ? "/copy" : `/work/${id}`;
+  const method = echoBytes ? "POST" : "GET";
+  const body = echoBytes ? Buffer.alloc(echoBytes, id & 255) : undefined;
   let res;
   if (protocol === "h2") {
-    res = h2.request({ ":path": path });
-    res.end();
+    res = h2[worker % sessions].request({ ":path": path, ":method": method });
+    res.end(body);
     const [headers] = await once(res, "response");
     assert.equal(headers[":status"], 200);
   } else {
-    const req = get({ ...tls, host: "127.0.0.1", port, path, agent: h1 });
+    const req = https({ ...tls, host: "127.0.0.1", port, path, method, agent: h1 });
+    req.end(body);
     [res] = await once(req, "response");
     connections.add(res.socket);
     assert.equal(res.statusCode, 200);
+  }
+  if (body) {
+    let received = 0;
+    for await (const chunk of res) {
+      assert.ok(chunk.equals(body.subarray(received, received + chunk.length)));
+      received += chunk.length;
+    }
+    assert.equal(received, echoBytes);
+    return;
   }
   let data = "";
   for await (const chunk of res) data += chunk;
   assert.equal(data, `result-${id}`);
 }
 
-async function measure(protocol) {
-  await Promise.all(Array.from({length: concurrency}, (_, i) => request(protocol, i)));
+async function measure(protocol, trial) {
+  connections.clear();
+  await Promise.all(Array.from({length: concurrency}, (_, i) => request(protocol, i, i)));
   const latency = [];
   const start = performance.now();
-  await Promise.all(Array.from({length: concurrency}, async (_, i) => {
-    for (; i < count; i += concurrency) {
+  await Promise.all(Array.from({length: concurrency}, async (_, worker) => {
+    for (let i = worker; i < count; i += concurrency) {
       const t = performance.now();
-      await request(protocol, i);
+      await request(protocol, i, worker);
       latency.push(performance.now() - t);
     }
   }));
   const elapsed = performance.now() - start;
   assert.equal(latency.length, count);
   latency.sort((a, b) => a - b);
-  const q = p => latency[Math.ceil(count * p) - 1].toFixed(2);
-  console.log({protocol, count, concurrency, sockets: protocol === "h2" ? 1 : connections.size,
-    requestsPerSecond: Math.round(count * 1000 / elapsed), p50ms: q(.5), p95ms: q(.95), p99ms: q(.99)});
+  const q = p => Number(latency[Math.ceil(count * p) - 1].toFixed(2));
+  console.log(JSON.stringify({protocol, trial, count, concurrency, echoBytes, sockets: protocol === "h2" ? sessions : connections.size,
+    requestsPerSecond: Math.round(count * 1000 / elapsed), p50ms: q(.5), p95ms: q(.95), p99ms: q(.99)}));
 }
 
 try {
-  await once(h2, "connect");
-  assert.equal(h2.alpnProtocol, "h2");
-  await measure("http1");
-  await measure("h2");
+  await Promise.all(h2.map(session => once(session, "connect")));
+  for (const session of h2) assert.equal(session.alpnProtocol, "h2");
+  for (let trial = 1; trial <= trials; trial++) {
+    if (!h2Only) await measure("http1", trial);
+    await measure("h2", trial);
+  }
 } finally {
   h1.destroy();
-  h2.destroy();
+  for (const session of h2) session.destroy();
   clearTimeout(deadline);
 }

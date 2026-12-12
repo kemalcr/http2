@@ -47,6 +47,7 @@ post "/collect" do |env|
     sessions:    server.active_sessions,
     handshakes:  server.pending_handshakes,
     handlers:    Kemal::InitHandler::INSTANCE.in_flight - 1,
+    admitted:    server.active_handlers - 1,
     heapUsedKiB: (stats.heap_size - stats.free_bytes) // 1024,
   }.to_json
 end
@@ -63,7 +64,7 @@ File.tempfile("kemal-mixed", ".bin") do |file|
   tls = OpenSSL::SSL::Context::Server.new
   tls.certificate_chain = ENV["TLS_CERT"]
   tls.private_key = ENV["TLS_KEY"]
-  Kemal::HTTP2.enable(tls)
+  Kemal::HTTP2.enable(tls, max_connections: 1024, max_handlers: 2048, fallback_timeout: 10.seconds)
   Kemal.run
 ensure
   file.delete

@@ -1,10 +1,12 @@
 # Local HTTP/2 validation
 
 These results describe a development build for
-[Kemal issue 783](https://github.com/kemalcr/kemal/issues/783). All clients
-connected to loopback with temporary certificates. GitHub Actions was not
-used. Run the checks in the [README](../README.md#check-locally) after
-changing the transport, compiler or native packages.
+[Kemal issue 783](https://github.com/kemalcr/kemal/issues/783). The checks
+on this page used loopback with temporary certificates. The separate
+[small server tests](small-server.md) used a host-only VM network.
+All checks ran locally. Run the checks in the
+[README](../README.md#check-locally) after changing the transport,
+compiler or native packages.
 
 ## Compatibility
 
@@ -47,6 +49,24 @@ the single failure. The runner preserves the failing exit status.
 Loading Kemal before `spec` also caused four hook examples to fail in
 isolation on 1.22.3, with or without the adapter. Loading `spec` first
 passed all five examples in `spec/spec_hooks_spec.cr`.
+
+## Listener limits and TLS
+
+The build with `max_handlers` and `fallback_timeout` passed 18 adapter
+specs and 147 strict h2spec cases on each of the six compiler and host
+pairs above. The Node test held 15 handlers on one HTTP/2 connection,
+one handler from a disconnected session and a live HTTP/1.1 upload.
+With all 17 slots occupied, HTTP/2 refused an additional stream before
+100 Continue and HTTP/1.1 sent an empty 503 and closed. After the upload
+finished, the original HTTP/2 connection served another request.
+Listener specs also checked upgrade lifetime, idle HTTP/1.1 cleanup and
+preservation of the option disabling TLS 1.2. Go negotiated TLS 1.2
+with P-256 and ECDHE-RSA-AES128-GCM-SHA256, then TLS 1.3 separately.
+
+The four-worker macOS release build completed 138,984 requests, including
+2,735 binary uploads, over 1,109 connections in a 120-second soak. The
+listener was the only TCP socket before and after. Non-semaphore descriptors
+returned to seven. Running RSS samples ranged from 16,736 to 18,672 KiB.
 
 ## Protocol conformance
 

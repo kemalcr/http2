@@ -37,8 +37,9 @@ dependencies:
 ```
 
 Register routes and middleware before enabling the listener. Use a dedicated
-TLS context. The adapter installs its ALPN callback on this context. Keep
-the same context when running the server, including when passing CLI options.
+TLS context. The adapter sets TLS restrictions and installs its ALPN callback
+on this context. Keep the same context when running the server, including
+when passing CLI options.
 
 ```crystal
 require "kemal-http2"
@@ -50,12 +51,14 @@ end
 tls = OpenSSL::SSL::Context::Server.new
 tls.certificate_chain = ENV["TLS_CERT"]
 tls.private_key = ENV["TLS_KEY"]
-Kemal::HTTP2.enable(tls)
+Kemal::HTTP2.enable(tls, max_connections: 256, max_handlers: 128, fallback_timeout: 60.seconds)
 Kemal.run
 ```
 
 Requiring the shard leaves server selection unchanged. `enable` returns a
 `Kemal::HTTP2::Server` and refuses to replace an existing server.
+The example sets finite limits. Size them for your file descriptor budget,
+memory per request, upstream pools and expected long-lived requests.
 
 ## Early Hints
 
@@ -108,10 +111,12 @@ Override individual settings with named arguments to `Kemal::HTTP2.enable`.
 | Option | Default | Scope |
 | --- | --- | --- |
 | `max_connections` | `nil` | Optional socket limit across all listeners on the server |
+| `max_handlers` | `nil` | Optional limit on running handlers across HTTP/2 and HTTP/1.1 on the server |
 | `max_streams` | `100` | Per connection, caps both open HTTP/2 streams and running handlers, including handlers still running after a reset |
 | `idle_timeout` | `60.seconds` | Idle HTTP/2 connection with no open streams |
 | `stream_timeout` | `120.seconds` | Stream without protocol progress, also the HTTP/2 socket write timeout |
 | `handshake_timeout` | `10.seconds` | Socket read and write timeout during TLS negotiation |
+| `fallback_timeout` | `nil` | Optional HTTP/1.1 socket read and write timeout after negotiation, including keep-alive and upgrades |
 
 Set a positive `max_connections` to limit concurrent connections. Each socket
 counts from acceptance through close, including TLS negotiation, HTTP/2
@@ -120,18 +125,25 @@ negotiation. No HTTP response can be sent at this point. The default leaves
 admission control to the deployment.
 
 A handler occupies a slot until it returns, even if its response has
-finished or the client has cancelled the stream. While all handler slots
-are occupied, new streams on that connection receive `REFUSED_STREAM`.
-Use application deadlines for work independent of stream I/O.
+finished or its HTTP/2 connection has closed. An HTTP/1.1 upgrade retains
+its slot until the upgraded connection ends. A new HTTP/2 stream that
+exceeds either handler limit receives [`REFUSED_STREAM`](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.7)
+before dispatch or 100 Continue. At the server limit, an HTTP/1.1 request
+receives [503](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.6.4)
+with `Connection: close`. Neither request enters Kemal middleware.
+Include SSE, upgraded connections and application cleanup in capacity
+planning. Detached background work needs a separate limit.
 
 Timeouts must be positive. The session checks inactivity once per second.
 Send SSE heartbeats more frequently than the stream timeout. Set the
 server's `max_headers_size` and `max_request_line_size` before listening to
 adjust the header list and request path limits. Monitor `active_connections`
 for admitted sockets, `pending_handshakes` for sockets still negotiating TLS
-and `active_sessions` for established HTTP/2 sessions. Each is a snapshot
-taken when called. HTTP/1.1 processing and keep-alive behavior follow the
-Crystal standard library.
+and `active_sessions` for established HTTP/2 sessions. `active_handlers`
+counts admitted work across both protocols. Each is a snapshot taken when
+called. `fallback_timeout` preserves shorter socket timeouts. Socket
+timeouts apply to individual blocking operations. Use application deadlines
+for total request duration and work independent of network I/O.
 
 `Kemal.config.max_request_body_size` applies to Kemal's parameter parsing.
 Code reading `env.request.body` directly must enforce its own total limit.
@@ -184,7 +196,14 @@ Server shutdown interrupts this wait.
 - For requests with an open body and `Expect: 100-continue`, the session
   sends an interim 100 response before the handler reads the upload.
   Unsupported expectations receive a final 417 response.
-- TLS 1.2 or newer is required for HTTP/2. Use userspace OpenSSL. The
+- The dedicated context excludes SSLv3, TLS 1.0 and TLS 1.1 for both
+  protocols. It disables compression and requests the OpenSSL
+  no-renegotiation option where supported. Stricter version settings are
+  preserved. Use a maintained userspace OpenSSL build that supports
+  disabling renegotiation. Check the certificate, allowed cipher suites
+  and any alternate SNI contexts against
+  [RFC 9113 §9.2](https://www.rfc-editor.org/rfc/rfc9113.html#section-9.2).
+  The adapter leaves the application's cipher list unchanged. The
   adapter depends on Crystal's socket BIO, request processor and response
   internals. Recheck both protocols when changing the compiler or TLS stack.
 - HTTP/2 support excludes h2c, CONNECT tunnels, WebSockets over HTTP/2,
@@ -227,7 +246,8 @@ The JUnit report is saved in the per-compiler cache under
 
 `GO_INTEROP=1` uses an optional local Go 1.21+ toolchain. The standard
 `net/http` client checks TLS 1.2 and TLS 1.3 independently, with a verified
-certificate. It checks connection reuse, fixed-length bodies, 100 Continue,
+certificate. The TLS 1.2 run requires ECDHE-RSA-AES128-GCM-SHA256 with P-256.
+It checks connection reuse, fixed-length bodies, 100 Continue,
 uploads ending in trailers, repeated 103 Early Hints, field whitespace and
 the 500 fallback for invalid final statuses. The adapter accepts trailers
 without exposing them to the application.
@@ -238,7 +258,9 @@ Pushes, pull requests and schedules do not start jobs.
 ## Local benchmarks
 
 See [local validation results](docs/local-validation.md) for the tested
-configurations, workload and observed measurements.
+configurations, workload and observed measurements. The
+[small server measurements](docs/small-server.md) cover CPU quotas,
+handler concurrency and memory for long-lived requests.
 
 To compare connection reuse with a 2 ms route delay, run the local benchmark.
 
@@ -249,6 +271,27 @@ WORKERS=4 REQUESTS=25000 CONCURRENCY=32 RELEASE=1 \
 
 The benchmark checks every status and response body, then reports throughput
 and latency for an HTTP/1.1 keep-alive pool and one HTTP/2 session.
+
+To measure multiple HTTP/2 sessions at fixed concurrency, run several trials.
+The client reports one JSON object per trial and protocol. Each trial warms
+the connections, checks every response and reports latency in milliseconds.
+
+```sh
+WORKERS=2 REQUESTS=51200 CONCURRENCY=128 H2_SESSIONS=8 TRIALS=3 \
+  H2_ONLY=1 DELAY_MS=2 RELEASE=1 \
+  script/local-server bench/server.cr node bench/client.mjs
+```
+
+Each worker on the client issues its next request after the previous one
+finishes. `CONCURRENCY` is the total across sessions. Each session carries
+at most 100 simultaneous requests. The route echoes an ID after a simulated
+wait of `DELAY_MS` milliseconds. Set it to zero to skip the wait. These
+results include the client and TLS transport. Real routes also depend on
+response size, middleware, CPU work and downstream latency.
+
+Set `ECHO_BYTES=16384` to replace the delayed GET with a binary POST to
+`/copy`. The client checks every echoed byte. This measures streaming in
+both directions without an artificial delay.
 
 To measure wire size with repeated headers, use the local counting relay.
 Each protocol uses one warmed connection for 250 identical exchanges.
