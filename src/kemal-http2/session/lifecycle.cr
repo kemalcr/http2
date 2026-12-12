@@ -1,0 +1,55 @@
+module Kemal::HTTP2
+  # Bound both local shutdown and the wait for a peer's final TLS records.
+  class Session
+    def stop
+      @stop.close
+    end
+
+    def force_close
+      @abort.close
+      @transport.raw.close
+    rescue IO::Error
+    end
+
+    private def drain
+      return if @draining
+      @draining = true
+      check LibKemalH2.goaway(@native, 0, @last_id, LibKemalH2::NO_ERROR, nil, 0)
+    end
+
+    private def expire
+      now = Kemal::HTTP2.now
+      if @streams.empty? && now - @activity >= @server.idle_timeout
+        drain
+      end
+      @streams.each_value do |stream|
+        if now - stream.progress >= @server.stream_timeout
+          reset(stream.id, LibKemalH2::CANCEL)
+        end
+      end
+      flush
+    end
+
+    # After both GOAWAYs, libnghttp2 no longer wants input. Let the reader
+    # collect in-flight TLS records so closing with unread bytes doesn't
+    # turn a successful drain into a TCP reset. Never extend server shutdown.
+    private def finish_peer_drain
+      deadline = Kemal::HTTP2.now + 100.milliseconds
+      loop do
+        remaining = deadline - Kemal::HTTP2.now
+        break if remaining <= Time::Span.zero
+        select
+        when @stop.receive?
+          break
+        when event = @events.receive
+          break unless event
+          @transport.receive(event) { } if event.is_a?(Bytes)
+        when timeout(remaining)
+          break
+        end
+      end
+    rescue IO::EOFError
+      # The peer completed its TLS shutdown.
+    end
+  end
+end

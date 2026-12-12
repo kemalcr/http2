@@ -1,0 +1,88 @@
+module Kemal::HTTP2
+  # Process frame boundaries and native frame notifications on the session fiber.
+  class Session
+    private def identifier(bytes)
+      (IO::ByteFormat::BigEndian.decode(UInt32, bytes) & 0x7fff_ffff_u32).to_i
+    end
+
+    # Leave preface and continuation ordering to libnghttp2. Only consume a
+    # complete control frame locally when a stream reset replaces it.
+    private def handled_control?(bytes, payload_size) : Bool
+      kind = bytes[3]
+      sequenced = @sequenced
+      @sequenced = kind.in?(LibKemalH2::HEADERS, LibKemalH2::CONTINUATION) && !bytes[4].bits_set?(LibKemalH2::END_HEADERS)
+      return false if sequenced
+
+      id = identifier(bytes + 5)
+      case kind
+      when LibKemalH2::WINDOW_UPDATE
+        # libnghttp2 can escalate a stream overflow to a connection error.
+        # Keep unrelated streams alive by applying §6.9.1 before submission.
+        if payload_size == 4 && @streams.has_key?(id)
+          increment = identifier(bytes + 9)
+          if LibKemalH2.remote_window(@native, id) > Int32::MAX - increment
+            reset(id, LibKemalH2::FLOW_CONTROL_ERROR)
+            return true
+          end
+        end
+      when LibKemalH2::PRIORITY
+        if payload_size == 5 && (id.zero? || identifier(bytes + 9) == id)
+          if @streams.has_key?(id)
+            reset(id, LibKemalH2::PROTOCOL_ERROR)
+            return true
+          end
+          check LibKemalH2.terminate(@native, LibKemalH2::PROTOCOL_ERROR)
+        end
+      when LibKemalH2::HEADERS, LibKemalH2::DATA
+        # A trailer may race an outbound reset (§5.1). Defer uncertain IDs
+        # to the library without keeping an unbounded set of past streams.
+        if id <= @last_id && id > @last_reset_id && !@streams.has_key?(id)
+          code = kind == LibKemalH2::DATA || id == @last_id ? LibKemalH2::STREAM_CLOSED : LibKemalH2::PROTOCOL_ERROR
+          check LibKemalH2.terminate(@native, code)
+        end
+      end
+      false
+    end
+
+    def frame(frame)
+      if frame.kind == LibKemalH2::GOAWAY
+        @peer_goaway = true
+        drain
+        return
+      end
+      return unless frame.kind.in?(LibKemalH2::HEADERS, LibKemalH2::DATA)
+      return unless stream = @streams[frame.id]?
+      return if stream.rejected
+      stream.progress = Kemal::HTTP2.now
+      if frame.flags.bits_set?(LibKemalH2::END_STREAM)
+        stream.received_end = true
+        stream.input.try &.finish
+      end
+      return if stream.started
+      admit_request(stream)
+    end
+
+    def data(id, bytes)
+      check LibKemalH2.consume_connection(@native, bytes.size)
+      @streams[id]?.try &.input.try &.push(bytes)
+    end
+
+    def sent(frame)
+      if frame.kind == LibKemalH2::RST_STREAM
+        @last_reset_id = Math.max(@last_reset_id, frame.id)
+        return
+      end
+      return unless frame.kind.in?(LibKemalH2::HEADERS, LibKemalH2::DATA)
+      return unless frame.flags.bits_set?(LibKemalH2::END_STREAM)
+      # An early response can finish before its upload (RFC 9113 §8.1).
+      if (stream = @streams[frame.id]?) && !stream.received_end
+        reset(frame.id, LibKemalH2::NO_ERROR)
+      end
+    end
+
+    def closed(id)
+      @streams.delete(id).try &.done
+      @activity = Kemal::HTTP2.now
+    end
+  end
+end
