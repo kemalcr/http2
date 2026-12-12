@@ -9,7 +9,20 @@ module Kemal::HTTP2
     @connections = 0
     @handshakes = Set(IO).new
     @sessions = Set(Session).new
+    @fallback = {} of Fiber => Fallback
     @stopping = false
+
+    # The stdlib processes a keep-alive connection on its serving fiber.
+    # Interrupt reads through the raw socket, never through a TLS object
+    # owned by another fiber.
+    private class Fallback
+      getter io : IO
+      getter raw : IO
+      property busy = false
+
+      def initialize(@io, @raw)
+      end
+    end
 
     def initialize(@handler : HTTP::Handler, @max_streams = 100,
                    @idle_timeout = 60.seconds, @stream_timeout = 120.seconds,
@@ -21,7 +34,7 @@ module Kemal::HTTP2
       {@idle_timeout, @stream_timeout, @handshake_timeout}.each do |duration|
         raise ArgumentError.new("timeouts must be positive") unless duration > Time::Span.zero
       end
-      super(@handler)
+      super(->handle_fallback(HTTP::Server::Context))
     end
 
     # All accepted sockets, including TLS negotiation and HTTP/1.1 fallback.
@@ -45,6 +58,10 @@ module Kemal::HTTP2
       sessions.each(&.stop)
       pending.each { |raw| disconnect(raw) }
       super
+      # RequestProcessor#close prevents another iteration, but doesn't
+      # interrupt an idle keep-alive reader already waiting for a request.
+      idle = @guard.synchronize { @fallback.values.reject(&.busy) }
+      idle.each { |client| disconnect(client.raw) }
     end
 
     # Close may run inside a route. Only the listener waits for the response
@@ -55,6 +72,7 @@ module Kemal::HTTP2
       until drained?
         if Kemal::HTTP2.now >= deadline
           @guard.synchronize { @sessions.to_a }.each(&.force_close)
+          @guard.synchronize { @fallback.values }.each { |client| disconnect(client.raw) }
           # Give the connection fibers a bounded opportunity to release
           # readers and writers after interrupting blocked network I/O.
           cleanup = Kemal::HTTP2.now + 1.second
@@ -68,7 +86,7 @@ module Kemal::HTTP2
     end
 
     private def drained?
-      @guard.synchronize { @sessions.empty? && @handshakes.empty? }
+      @guard.synchronize { @connections.zero? }
     end
 
     private def disconnect(io)
@@ -116,12 +134,13 @@ module Kemal::HTTP2
           session.run
           return
         end
-        @guard.synchronize do
-          return if @stopping
-          @handshakes.delete(raw) if raw
-        end
       end
 
+      @guard.synchronize do
+        return if @stopping
+        @handshakes.delete(raw) if raw
+        @fallback[Fiber.current] = Fallback.new(io, raw || io)
+      end
       {% if compare_versions(Crystal::VERSION, "1.22.0") < 0 %}
         @processor.process(io, io)
       {% else %}
@@ -138,9 +157,30 @@ module Kemal::HTTP2
         @guard.synchronize do
           @handshakes.delete(raw) if raw
           @sessions.delete(session) if session
+          @fallback.delete(Fiber.current) unless session
           @connections -= 1
         end
       end
+    end
+
+    private def handle_fallback(context : HTTP::Server::Context) : Nil
+      client = @guard.synchronize do
+        if @stopping
+          context.response.status_code = 503
+          return
+        end
+        current = @fallback[Fiber.current]
+        current.busy = true
+        current
+      end
+      @handler.call(context)
+      # An upgrade keeps the connection until the upgrade handler exits.
+      return if context.response.upgrade_handler
+      # The processor normally finishes the response after the handler.
+      # Keep the socket busy through the final buffered write.
+      context.response.close
+      client.io.flush
+      @guard.synchronize { client.busy = false }
     end
 
     # :nodoc:

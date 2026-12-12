@@ -120,13 +120,15 @@ at the high-water mark for that stream. At 100 fully buffered uploads,
 budget about 6.25 MiB per connection for the live rings, plus temporary
 allocations, handler, TLS and protocol overhead.
 
-`Kemal.stop` stops accepting connections and interrupts pending TLS handshakes.
-It sends GOAWAY and drains accepted HTTP/2 streams for up to
-`Kemal.config.shutdown_timeout`. Remaining HTTP/2 transports
-are closed and the listener allows up to one second for cleanup. A reset or
-disconnect releases pending stream I/O. Application work outside that I/O
-needs its own cancellation or deadline. Kemal can also wait separately for
-handlers still running when the listener returns.
+`Kemal.stop` stops accepting connections, interrupts pending TLS handshakes,
+closes idle HTTP/1.1 keep-alive sockets and sends GOAWAY on HTTP/2.
+Active HTTP/1.1 responses, upgrades and accepted HTTP/2 streams share
+the listener's drain period of up to `Kemal.config.shutdown_timeout`.
+When the deadline expires, the listener closes the remaining transports
+and allows up to one second for cleanup. A reset or disconnect releases
+pending stream I/O. Application work outside that I/O needs its own
+cancellation or deadline. Kemal can also wait separately for handlers
+still running when the listener returns.
 
 When the client initiates GOAWAY, the adapter permits up to 100 ms to
 receive trailing TLS records after HTTP/2 processing finishes. This avoids
@@ -146,6 +148,9 @@ Server shutdown interrupts this wait.
   A reader passes encrypted chunks through a bounded queue. The session
   returns stream window credit as the application reads. A response writer
   waits for its current buffer to be consumed before reusing it.
+- On HTTP/2, an explicit `env.response.flush` can send headers and cookies
+  before the first body bytes. Set the status and headers before flushing.
+  HEAD, 204, 205 and 304 responses finish with headers alone.
 - For requests with an open body and `Expect: 100-continue`, the session
   sends an interim 100 response before the handler reads the upload.
   Unsupported expectations receive a final 417 response.

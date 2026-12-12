@@ -65,6 +65,23 @@ get "/asset" do |env|
   ""
 end
 
+headers_ack = Channel(Nil).new(1)
+get "/flush-headers" do |env|
+  env.response.cookies["stage"] = HTTP::Cookie.new("stage", "started")
+  env.response.flush
+  select
+  when headers_ack.receive
+    "acknowledged"
+  when timeout(1.second)
+    "late"
+  end
+end
+
+get "/ack-headers" do
+  headers_ack.send(nil)
+  "ok"
+end
+
 get "/fixed" do |env|
   env.response.content_length = 6
   env.response.print "abc"
@@ -140,6 +157,23 @@ get "/cached" do |env|
   ""
 end
 
+get "/no-content" do |env|
+  env.response.status_code = 204
+  env.response.content_length = 0
+  ""
+end
+
+get "/reset-content" do |env|
+  env.response.status_code = 205
+  "unused"
+end
+
+get "/cached-length" do |env|
+  env.response.status_code = 304
+  env.response.content_length = 42
+  ""
+end
+
 get "/redirect" do |env|
   env.redirect "/"
 end
@@ -200,9 +234,21 @@ get "/blocked-at-shutdown" do |env|
   ""
 end
 
+fallback_stop = Channel(Nil).new
+sse "/fallback-drain" do |stream, env|
+  stream.send("ready")
+  select
+  when fallback_stop.receive?
+    stream.send("finished")
+  when timeout(5.seconds)
+    raise "Shutdown was never triggered"
+  end
+end
+
 sse "/drain" do |stream, env|
   stream.send("starting")
   Kemal.stop
+  fallback_stop.close
   sleep 100.milliseconds
   stream.send("finished")
 end
@@ -239,6 +285,7 @@ describe Kemal::HTTP2 do
         end
         server.closed?.should be_true
         server.active_sessions.should eq(0)
+        server.active_connections.should eq(0)
         Kemal::InitHandler::INSTANCE.in_flight.should eq(0)
         result.receive.should be_true
         2.times do

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { connect, constants } from "node:http2";
-import { request as https } from "node:https";
+import { Agent, request as https } from "node:https";
 import { gunzipSync } from "node:zlib";
 import { once } from "node:events";
 
@@ -116,6 +116,32 @@ try {
     assert.equal((await h2("/")).data, "HTTP/2.0");
   }
   console.log("Header and trailer limits preserve the session");
+
+  const noContent = await h2("/no-content");
+  assert.equal(noContent.status, 204);
+  assert.equal(noContent.headers["content-length"], undefined);
+  assert.equal(noContent.data, "");
+  const resetContent = await h2("/reset-content");
+  assert.equal(resetContent.status, 205);
+  assert.equal(resetContent.data, "");
+  assert.equal(resetContent.headers["content-length"], undefined);
+  const cached = await h2("/cached-length");
+  assert.equal(cached.status, 304);
+  assert.equal(cached.headers["content-length"], "42");
+  assert.equal(cached.data, "");
+  console.log("Bodyless responses preserve only applicable length metadata");
+
+  const pending = session.request({ ":path": "/flush-headers" });
+  const [firstHeaders] = await once(pending, "response");
+  assert.equal(firstHeaders[":status"], 200);
+  assert.match(firstHeaders["set-cookie"][0], /^stage=started/);
+  let body = "";
+  pending.on("data", part => { body += part; });
+  const delivered = once(pending, "end");
+  assert.equal((await h2("/ack-headers")).data, "ok");
+  await delivered;
+  assert.equal(body, "acknowledged");
+  console.log("Explicit flush delivers headers and cookies before body");
 
   const asset = "0123456789abcdef".repeat(8192);
   const range = await h2("/asset", "GET", undefined, undefined, { range: "bytes=101-70104" });
@@ -289,6 +315,25 @@ try {
   assert.equal(result.data, "data: first\n\ndata: second\n\n");
   console.log("HTTP/2 streaming and multiplexing passed");
 
+  // Keep one HTTP/1.1 connection idle and another inside a route while
+  // the HTTP/2 request below stops the listener.
+  const agent = new Agent({ keepAlive: true, maxSockets: 1 });
+  const standby = https(origin + "/", { ...tls, agent });
+  standby.end();
+  const [ready] = await once(standby, "response");
+  const socket = ready.socket;
+  const idleClosed = once(socket, "close");
+  ready.resume();
+  await once(ready, "end");
+  assert.ok(!socket.destroyed);
+  const active = https(origin + "/fallback-drain", { ...tls, agent: false });
+  active.end();
+  const [fallback] = await once(active, "response");
+  fallback.setEncoding("utf8");
+  let fallbackBody = "";
+  fallback.on("data", chunk => { fallbackBody += chunk; });
+  const fallbackDone = once(fallback, "end");
+
   const slow = connect(origin, { ...tls, settings: { initialWindowSize: 0 } });
   const hanging = slow.request({ ":path": "/blocked-at-shutdown" });
   await once(hanging, "response");
@@ -304,7 +349,12 @@ try {
   assert.equal(code, 0);
   assert.ok(lastId > 0);
   assert.equal((await drain).data, "data: starting\n\ndata: finished\n\n");
+  await fallbackDone;
+  assert.equal(fallbackBody, "data: ready\n\ndata: finished\n\n");
   await disconnected;
+  assert.ok(socket.destroyed, "Idle HTTP/1.1 keep-alive survived shutdown");
+  await idleClosed;
+  agent.destroy();
   const elapsed = performance.now() - start;
   assert.ok(elapsed >= 450 && elapsed < 1800, `Unexpected shutdown time: ${elapsed}ms`);
   console.log("GOAWAY, response drain and forced shutdown deadline passed");
