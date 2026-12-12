@@ -11,8 +11,17 @@ import { sampleProcess } from "./process.mjs";
 const origin = "https://127.0.0.1:" + Number(process.argv.at(-1));
 const tls = { ca: readFileSync(process.env.TLS_CERT), servername: "localhost" };
 const rounds = Number(process.env.ROUNDS || 3);
+const settleSeconds = Number(process.env.SETTLE_SECONDS || 0);
 assert.ok(Number.isSafeInteger(rounds) && rounds > 0);
+assert.ok(Number.isSafeInteger(settleSeconds) && settleSeconds >= 0);
 const clients = [];
+const started = performance.now();
+let round = 0;
+
+function report(phase, values) {
+  const elapsed = Math.round((performance.now() - started) / 1000);
+  console.log(JSON.stringify({ phase, round, elapsed, ...values }));
+}
 
 async function collect() {
   const control = request(origin + "/collect", {
@@ -31,7 +40,8 @@ async function snapshot(phase, count, handlers) {
   let stats;
   for (let retry = 0; retry < 30; retry++) {
     stats = await collect();
-    if (stats.connections === count && stats.handlers === handlers && stats.admitted === handlers) break;
+    if (stats.connections === count && stats.sessions === count && stats.handshakes === 0 &&
+        stats.handlers === handlers && stats.admitted === handlers) break;
     await sleep(100);
   }
   assert.equal(stats.connections, count);
@@ -42,8 +52,12 @@ async function snapshot(phase, count, handlers) {
   // Let the one-shot HTTP/1.1 control socket close before checking FDs.
   await sleep(100);
   const processStats = sampleProcess(false);
-  console.log(JSON.stringify({ phase, ...stats, ...processStats }));
+  report(phase, { ...stats, ...processStats });
   assert.equal(processStats.sockets, count + 1);
+  if (count === 0) {
+    // Three streams per session, three file/sibling pairs and one release.
+    assert.equal(stats.closedStreams, round * (3 * 1000 + 3 * 2 + 1));
+  }
   return processStats.descriptors - processStats.semaphores;
 }
 
@@ -108,9 +122,14 @@ async function transfer(count) {
   assert.equal(actual.digest("hex"), digest);
 }
 
-async function finish({ id, session, upload, events }) {
-  upload.end(String(id));
-  const [last, result] = await Promise.all([body(events), body(upload)]);
+async function finish({ id, session, upload, events }, released) {
+  // Start reading before /release can finish the SSE response. The upload
+  // stays open until the control stream acknowledges the release.
+  const [last, result] = await Promise.all([body(events), released.then(() => {
+    const response = body(upload);
+    upload.end(String(id));
+    return response;
+  })]);
   assert.equal(last, "data: end-" + id + "\n\n");
   assert.equal(result, (id % 2 ? "prefix-" : "") + id);
   const closed = once(session, "close");
@@ -127,9 +146,10 @@ async function run(baseline) {
     await transfer(count);
   }
   const release = clients[0].session.request({ ":method": "POST", ":path": "/release" });
+  const released = text(release).then(data => assert.equal(data, "released"));
+  const finished = clients.map(client => finish(client, released));
   release.end();
-  assert.equal(await text(release), "released");
-  await Promise.all(clients.map(finish));
+  await Promise.all(finished);
   assert.equal(await snapshot("drained", 0, 0), baseline, "Open descriptors after drain");
 }
 
@@ -138,6 +158,7 @@ deadline.unref();
 await collect();
 const baseline = await snapshot("baseline", 0, 0);
 for (let i = 0; i < rounds; i++) {
+  round = i + 1;
   // Give client ports in TIME_WAIT time to recycle across long runs.
   if (i > 0) await sleep(6000);
   deadline.refresh();
@@ -148,3 +169,14 @@ for (let i = 0; i < rounds; i++) {
     clients.length = 0;
   }
 }
+
+// Sample the idle process without control requests or forced collections.
+for (let remaining = settleSeconds; remaining > 0; remaining -= 10) {
+  deadline.refresh();
+  await sleep(Math.min(10, remaining) * 1000);
+  const stats = sampleProcess(false);
+  report("idle", stats);
+  assert.equal(stats.sockets, 1);
+  assert.equal(stats.descriptors - stats.semaphores, baseline);
+}
+if (settleSeconds > 0) assert.equal(await snapshot("settled", 0, 0), baseline);

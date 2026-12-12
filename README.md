@@ -360,9 +360,30 @@ WORKERS=4 ROUNDS=3 RELEASE=1 \
   script/local-server bench/mixed.cr node bench/mixed.mjs
 ```
 
+For a longer memory profile, save the JSON lines and compare samples at
+the same connection count. `SETTLE_SECONDS` adds a quiet period after the
+last drain. The client samples RSS and descriptors every ten seconds
+without sending requests, then takes a final snapshot after collection.
+
+```sh
+mkdir -p .crystal
+WORKERS=4 ROUNDS=40 SETTLE_SECONDS=60 RELEASE=1 \
+  script/local-server bench/mixed.cr node bench/mixed.mjs > .crystal/mixed.jsonl &&
+  node bench/memory.mjs < .crystal/mixed.jsonl
+```
+
+The summary compares medians of the first and last five rounds and
+reports the largest sampled RSS at each load. Shorter runs use up to
+half the rounds per window, with at least one sample. `heapUsedKiB` is
+an estimate from heap size minus free bytes. `allocatedKiB` in the raw
+log is cumulative allocation since startup. It can grow even if memory
+is reused. Each drain checks that all 3,007 streams per round closed.
+
 The control routes belong only to the disposable benchmark server.
 Run these workloads separately on a development machine. They are
-excluded from the manual CI job.
+excluded from the manual CI job. The local runner treats Crystal runtime
+`BUG:` diagnostics as failures. If its disposable server does not stop
+within ten seconds after SIGTERM, the runner kills it and fails the run.
 
 Loopback results depend on the workload and machine. Before deployment, test the
 intended client mix, TLS configuration, sustained load and shutdown budget

@@ -38,17 +38,22 @@ get "/check/:id" do |env|
 end
 
 post "/collect" do |env|
-  server = Kemal.config.server.as(Kemal::HTTP2::Server)
+  server = Kemal.config.server.as(Kemal::HTTP2::Server).stats
   GC.collect
-  stats = GC.stats
+  gc = GC.stats
   # Exclude this HTTP/1.1 control request.
   {
-    connections: server.active_connections - 1,
-    sessions:    server.active_sessions,
-    handshakes:  server.pending_handshakes,
-    handlers:    Kemal::InitHandler::INSTANCE.in_flight - 1,
-    admitted:    server.active_handlers - 1,
-    heapUsedKiB: (stats.heap_size - stats.free_bytes) // 1024,
+    connections:   server.active_connections - 1,
+    sessions:      server.active_sessions,
+    handshakes:    server.pending_handshakes,
+    handlers:      Kemal::InitHandler::INSTANCE.in_flight - 1,
+    admitted:      server.active_handlers - 1,
+    closedStreams: server.stream_closures.values.sum,
+    heapUsedKiB:   (gc.heap_size - gc.free_bytes) // 1024,
+    heapSizeKiB:   gc.heap_size // 1024,
+    heapFreeKiB:   gc.free_bytes // 1024,
+    unmappedKiB:   gc.unmapped_bytes // 1024,
+    allocatedKiB:  gc.total_bytes // 1024,
   }.to_json
 end
 

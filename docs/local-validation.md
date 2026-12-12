@@ -50,6 +50,22 @@ Loading Kemal before `spec` also caused four hook examples to fail in
 isolation on 1.22.3, with or without the adapter. Loading `spec` first
 passed all five examples in `spec/spec_hooks_spec.cr`.
 
+## Listener statistics and compatibility
+
+At `35a6f06` all six compiler and host pairs above passed 19 adapter
+specs and 147 strict h2spec cases without skips. The macOS 1.22.3 run
+also covered release with four workers, builds without MT and without
+zlib, both Go TLS versions, and all 13 Node scenarios in separate runs.
+Ubuntu ran the default and four-worker suites. The Kemal 1.15.0 suite
+on macOS 1.22.3 again had 594 passes and 13 pending with one and four
+workers each.
+
+The listener tests check that a failed option validation leaves middleware
+registration open, that admission and timeout counters reflect actual
+traffic and that changing a snapshot cannot affect the server's counts.
+The HTTP/2 client checks stream refusal, cancellation and protocol errors
+while the listener tracks those closures separately from handler exits.
+
 ## Listener limits and TLS
 
 The build with `max_handlers` and `fallback_timeout` passed 18 adapter
@@ -266,3 +282,76 @@ An earlier unpaced macOS run exhausted client ports during round 16
 and interrupted a simultaneous soak of the older build. Neither partial
 run is counted. The benchmark now waits between rounds without changing
 system settings.
+
+### Memory after the last request
+
+The following runs used the server at `35a6f06` in release mode with four
+workers. The client and server shared a host. Each Ubuntu VM had three
+CPUs and 4 GiB of RAM. Some local checks overlapped. These runs measure
+resource use and correctness, not maximum throughput.
+
+First, the [soak workload](../README.md#local-benchmarks) ran for 300 s
+on Ubuntu arm64 without forced collection. It checked 92,192 responses
+including 2,524 binary uploads over 1,525 connections. The 30 ten-second
+RSS samples ranged from 19,328 to 20,844 KiB. At drain the process used
+20,140 KiB and returned to nine descriptors including one listening socket.
+
+The mixed workload instead held up to 2,001 handlers at once. Each
+snapshot at 100, 500 and 1,000 connections and after drain requested a
+collection. During the final quiet period only the OS was sampled. The
+client then requested one more collection. Use the
+[profile command](../README.md#local-benchmarks) to repeat the measurement.
+
+An initial macOS attempt stopped during round 35 with Node 26.15.0
+reporting `ERR_STREAM_PREMATURE_CLOSE`. It is excluded. A focused run
+reproduced the error when the client started iterating an SSE response
+after stream closure. With a 100 ms delay, direct reads found the expected
+last event in all 1,800 closed streams, each with reset code zero. The
+client now starts reading before releasing the SSE handlers. All 7,200
+events matched in separate checks with delays of 0, 1, 25 and 100 ms.
+The benchmark still verifies the complete event and upload on every stream.
+
+One Ubuntu amd64 run under Rosetta stalled in round three. Crystal 1.21.0
+logged a parallel scheduler crash in the polling event loop with
+`Event#wake_at cannot be nil`. The client timed out and the server needed
+a forced stop. This failed run is excluded. The local runner now reports
+such diagnostics and bounds shutdown. The trace does not isolate the
+cause. Repeat this workload on native amd64 before relying on that target.
+
+The three completed runs below include the amd64 retry with the same
+workload. All streams were accounted for at each drain. Connections,
+handshakes, sessions and handlers returned to zero. The listener was
+the only remaining socket. Descriptor counts excluding worker semaphores
+returned to 8, 10 and 18 respectively. Memory figures are in KiB.
+
+| Host | Rounds | Streams closed | Highest sampled RSS | Last drain RSS | Quiet period | Idle RSS before GC | RSS after GC | Estimated heap in use after GC |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| macOS arm64 | 40 | 120,280 | 509,264 | 493,104 | 60 s | 359,632 | 359,648 | 25,508 |
+| Ubuntu arm64 | 15 | 45,105 | 435,224 | 410,360 | 60 s | 359,592 | 359,604 | 60,124 |
+| Ubuntu amd64 under Rosetta | 3 | 9,021 | 429,588 | 429,588 | 30 s | 375,592 | 375,824 | 66,304 |
+
+For the two longer runs, compare the median of the first five rounds
+with the last five at the same point in each cycle.
+
+| Host | Sessions | RSS first / last (KiB) | Estimated heap in use first / last (KiB) |
+| --- | ---: | ---: | ---: |
+| macOS arm64 | 1,000 | 479,728 / 479,184 | 229,164 / 232,916 |
+| macOS arm64 | 0 | 485,776 / 501,984 | 66,140 / 62,424 |
+| Ubuntu arm64 | 1,000 | 369,552 / 413,480 | 227,408 / 228,632 |
+| Ubuntu arm64 | 0 | 366,440 / 411,980 | 74,568 / 68,984 |
+
+On both arm64 hosts, post-drain median RSS rose while estimated heap
+usage fell. The macOS process released about 130 MiB of RSS during the
+quiet minute before the final collection. In separate `vmmap -summary`
+samples, untagged resident pages fell from 387.8 to 257.5 MiB between
+the last drain and 50 s of idle time. Malloc zones remained at 85.8 MiB
+resident. These broad categories cannot identify the owner of each page.
+At the final snapshot the GC still reported 233,196 KiB free within its
+258,704 KiB heap. Budget for the full process working set. A few minutes
+of sampling cannot rule out slow leaks or establish a memory ceiling.
+
+The macOS profile completed all client assertions and snapshots. Updating
+the runner during that run caused a shell parse warning at teardown.
+The server and temporary files were gone after exit. A separate run with
+the final runner completed three rounds, 9,021 streams, a ten-second idle
+interval and normal teardown without the shell warning.

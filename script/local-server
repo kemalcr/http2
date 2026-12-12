@@ -6,13 +6,31 @@ cd "$(dirname "$0")/.."
 app=$1
 shift
 work=$(mktemp -d)
+failures='Unhandled exception|Invalid memory access|^BUG:'
+stop_server() {
+  local child=$pid
+  pid=
+  kill -TERM "$child" 2>/dev/null || true
+  # A crashed scheduler may never run the signal handler. Bound teardown
+  # of this disposable process even when the client has already failed.
+  for _ in {1..100}; do
+    if ! kill -0 "$child" 2>/dev/null; then
+      wait "$child"
+      return
+    fi
+    sleep 0.1
+  done
+  echo "Local server failed to stop within 10 seconds" >&2
+  kill -KILL "$child" 2>/dev/null || true
+  wait "$child" || true
+  return 1
+}
 cleanup() {
   if [[ -n "${pid:-}" ]]; then
-    kill -TERM "$pid" 2>/dev/null || true
-    wait "$pid" || true
+    stop_server || true
   fi
   if [[ -f "$work/server.log" ]]; then
-    grep -E 'Unhandled exception|Invalid memory access' "$work/server.log" >&2 || true
+    grep -E "$failures" "$work/server.log" >&2 || true
   fi
   rm -r "$work"
 }
@@ -33,7 +51,5 @@ for _ in {1..100}; do
 done
 if [[ -z "$port" ]]; then cat "$work/server.log"; exit 1; fi
 SERVER_PID="$pid" "$@" -p "$port"
-kill -TERM "$pid"
-wait "$pid"
-pid=
-if grep -qE 'Unhandled exception|Invalid memory access' "$work/server.log"; then exit 1; fi
+stop_server
+if grep -qE "$failures" "$work/server.log"; then exit 1; fi
