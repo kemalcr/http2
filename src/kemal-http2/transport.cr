@@ -1,0 +1,62 @@
+# OpenSSL owns the new read BIO after SSL_set0_rbio. Crystal's original
+# BIO remains the write BIO and retains the underlying socket.
+lib LibKemalTLS
+  fun memory = BIO_s_mem : LibCrypto::BioMethod*
+  fun write = BIO_write(LibCrypto::Bio*, UInt8*, Int32) : Int32
+  fun set_input = SSL_set0_rbio(LibSSL::SSL, LibCrypto::Bio*)
+  fun clear_errors = ERR_clear_error
+end
+
+module Kemal::HTTP2
+  # Only the connection fiber calls OpenSSL. A helper reads encrypted bytes
+  # from TCP so a slow peer cannot hold SSL_read open during a response.
+  class Transport
+    # Keep the length-prefixed server list alive for the entire handshake.
+    # Crystal 1.12 passes a fixed length of two to SSL_select_next_proto.
+    # Setting our own list also explicitly negotiates HTTP/1.1 when offered.
+    private ALPN = "\x02h2\x08http/1.1"
+
+    def self.configure(tls : OpenSSL::SSL::Context::Server)
+      LibSSL.ssl_ctx_set_alpn_select_cb(tls, ->(_ssl, output, length, input, size, _data) {
+        result = LibSSL.ssl_select_next_proto(output, length, ALPN.to_unsafe, ALPN.bytesize, input, size)
+        result == LibSSL::OPENSSL_NPN_NEGOTIATED ? LibSSL::SSL_TLSEXT_ERR_OK : LibSSL::SSL_TLSEXT_ERR_ALERT_FATAL
+      }, nil)
+    end
+
+    getter raw : IO
+    @input : LibCrypto::Bio*
+    @buffer = Bytes.new(16_384)
+
+    def initialize(@socket : OpenSSL::SSL::Socket::Server)
+      @raw = begin
+        {% if compare_versions(Crystal::VERSION, "1.20.0") >= 0 %}
+          @socket.@bio.to_reference.io
+        {% else %}
+          @socket.@bio.io
+        {% end %}
+      end
+      @input = LibCrypto.BIO_new(LibKemalTLS.memory)
+      raise IO::Error.new("Failed to create TLS input buffer") if @input.null?
+      LibKemalTLS.set_input(@socket.@ssl, @input)
+    end
+
+    def receive(encrypted : Bytes, &)
+      unless LibKemalTLS.write(@input, encrypted, encrypted.size) == encrypted.size
+        raise IO::Error.new("Failed to buffer TLS record")
+      end
+      loop do
+        LibKemalTLS.clear_errors
+        n = LibSSL.ssl_read(@socket.@ssl, @buffer, @buffer.size)
+        if n > 0
+          yield @buffer[0, n]
+        else
+          case LibSSL.ssl_get_error(@socket.@ssl, n)
+          when .want_read?   then return
+          when .zero_return? then raise IO::EOFError.new
+          else                    raise IO::Error.new("TLS read failed")
+          end
+        end
+      end
+    end
+  end
+end

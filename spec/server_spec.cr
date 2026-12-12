@@ -19,6 +19,39 @@ post "/echo" do |env|
   env.request.body.try &.gets_to_end
 end
 
+post "/copy" do |env|
+  env.response.content_type = "application/octet-stream"
+  IO.copy(env.request.body.not_nil!, env.response)
+  ""
+end
+
+post "/early" do |env|
+  env.response.status_code = 413
+  "upload declined"
+end
+
+post "/json" do |env|
+  env.params.json["name"].as(String)
+end
+
+post "/form" do |env|
+  env.params.body["field"]
+end
+
+get "/fixed" do |env|
+  env.response.content_length = 6
+  env.response.print "abc"
+  env.response.flush
+  "def"
+end
+
+get "/partial" do |env|
+  env.response.content_length = 6
+  env.response.print "abc"
+  env.response.flush
+  raise "expected partial response"
+end
+
 get "/error" do |env|
   env.response.print "discard me"
   raise "expected test exception"
@@ -35,6 +68,53 @@ end
 
 get "/large" do
   "x" * 100_000
+end
+
+post "/size" do |env|
+  env.params.raw_body.bytesize.to_s
+end
+
+cancelled = Channel(String).new(1)
+post "/cancel-upload" do |env|
+  env.response.print "ready"
+  env.response.flush
+  begin
+    # Some clients send an empty DATA/END_STREAM before their reset.
+    # Both EOF and a reset release the reader. No payload was submitted.
+    cancelled.send("reader-eof") if env.request.body.not_nil!.read_byte.nil?
+  rescue IO::Error
+    cancelled.send("reader-reset")
+  end
+  ""
+end
+
+get "/cancel" do |env|
+  begin
+    block = "a" * 16_384
+    256.times { env.response.print(block) }
+    "unexpected completion"
+  rescue IO::Error
+    cancelled.send("writer")
+    ""
+  end
+end
+
+get "/cancelled" do
+  select
+  when result = cancelled.receive
+    result
+  when timeout(2.seconds)
+    "still waiting"
+  end
+end
+
+get "/cached" do |env|
+  env.response.status_code = 304
+  ""
+end
+
+get "/redirect" do |env|
+  env.redirect "/"
 end
 
 get "/empty" do |env|
@@ -60,6 +140,23 @@ sse "/events" do |stream, env|
   stream.send("second")
 end
 
+forced = Channel(Nil).new(1)
+get "/blocked-at-shutdown" do |env|
+  begin
+    env.response.print("x" * 32_768)
+  rescue IO::Error
+    forced.send(nil)
+  end
+  ""
+end
+
+sse "/drain" do |stream, env|
+  stream.send("starting")
+  Kemal.stop
+  sleep 100.milliseconds
+  stream.send("finished")
+end
+
 describe Kemal::HTTP2 do
   it "serves both protocols on one TLS listener and stops cleanly" do
     File.tempfile("kemal-cert") do |cert|
@@ -72,7 +169,9 @@ describe Kemal::HTTP2 do
         tls.private_key = key.path
         Kemal.config.env = "production"
         Kemal.config.logging = false
-        server = Kemal::HTTP2.enable(tls)
+        Kemal.config.shutdown_timeout = 500.milliseconds
+        Kemal.config.max_request_body_size = 1_048_576
+        server = Kemal::HTTP2.enable(tls, max_streams: 64, idle_timeout: 1.second, stream_timeout: 2.seconds)
         address = server.bind_tls("127.0.0.1", 0, tls)
         expect_raises(ArgumentError) { Kemal::HTTP2.enable(tls) }
 
@@ -83,12 +182,19 @@ describe Kemal::HTTP2 do
               success = Process.run("node", [File.join(__DIR__, "client.mjs"), address.port.to_s, cert.path], output: STDOUT, error: STDERR).success?
             ensure
               result.send(success || false)
-              Kemal.stop
+              Kemal.stop if Kemal.config.running
             end
           end
         end
         server.closed?.should be_true
+        server.active_sessions.should eq(0)
+        Kemal::InitHandler::INSTANCE.in_flight.should eq(0)
         result.receive.should be_true
+        select
+        when forced.receive
+        when timeout(1.second)
+          fail "Shutdown did not release the blocked writer"
+        end
       end
     end
   end

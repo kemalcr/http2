@@ -2,10 +2,9 @@ module Kemal::HTTP2
   class Response < HTTP::Server::Response
     private CONNECTION_FIELDS = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te"}
 
-    def initialize(@stream : ::HTTP2::Stream, @head : Bool, @encoder_lock : Sync::Mutex)
-      # No HTTP/1 status line or chunk framing may reach the TLS socket.
+    def initialize(@stream : Stream, @head : Bool)
       super(IO::Memory.new(0), "HTTP/2.0")
-      body = Body.new(@io, @stream)
+      body = Body.new(@io, @stream, @head)
       body.response = self
       @output = @original_output = body
     end
@@ -16,47 +15,52 @@ module Kemal::HTTP2
 
     # :nodoc:
     def write_headers
-      fields = HTTP::Headers{":status" => status_code.to_s}
+      fields = [{":status", status_code.to_s}]
       nominated = headers["Connection"]?.try &.downcase.split(',').map(&.strip)
       headers.each do |name, values|
         name = name.downcase
         next if name.starts_with?(':') || CONNECTION_FIELDS.includes?(name)
         next if nominated.try &.includes?(name)
-        fields[name] = values
+        values.each { |value| fields << {name, value} }
       end
 
       @wrote_headers = true
-      @encoder_lock.synchronize do
-        if @head || status.no_content? || status.not_modified?
-          @stream.send_headers(fields, ::HTTP2::Frame::Flags::END_STREAM)
-        else
-          @stream.send_headers(fields)
-        end
-      end
+      @stream.submit(fields, @head || status.no_content? || status.not_modified? || headers["Content-Length"]?.try(&.to_i64?) == 0)
     end
 
-    # Keep stdlib buffering, cookie handling, automatic Content-Length and
-    # Output#reset. Kemal relies on reset to discard an unsent error body.
+    # Retain stdlib buffering, cookie handling and reset. Only a single
+    # response block per stream may be outstanding, even for a large file.
     private class Body < HTTP::Server::Response::Output
-      def initialize(io, @stream : ::HTTP2::Stream)
+      @ending = false
+      @finished = false
+      @written = 0_i64
+
+      def initialize(io, @stream : Stream, @head : Bool)
         super(io)
       end
 
       private def unbuffered_write(slice : Bytes) : Nil
         ensure_headers_written
-        return if response.status.no_content? || response.status.not_modified?
-        raise IO::Error.new("HTTP/2 stream closed") unless writable?
-        @stream.send_data(slice)
-      end
-
-      private def writable?
-        @stream.state.open? || @stream.state.half_closed_remote?
+        return if @head || response.status.no_content? || response.status.not_modified?
+        @written += slice.size
+        if length = response.headers["Content-Length"]?.try(&.to_i64?)
+          raise IO::Error.new("Body exceeds Content-Length") if @written > length
+          raise IO::Error.new("Incomplete response") if @ending && @written != length
+        end
+        @stream.write(slice, @ending)
+        @finished = @ending
       end
 
       def close : Nil
         return if closed?
+        @ending = true
         super
-        @stream.send_data("", ::HTTP2::Frame::Flags::END_STREAM) if writable?
+        return if @head || response.status.no_content? || response.status.not_modified?
+        if length = response.headers["Content-Length"]?.try(&.to_i64?)
+          raise IO::Error.new("Incomplete response") unless @written == length
+          return if length.zero?
+        end
+        @stream.write(Bytes.empty, true) unless @finished
       end
     end
   end

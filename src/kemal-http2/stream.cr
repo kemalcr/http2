@@ -1,0 +1,146 @@
+module Kemal::HTTP2
+  record Headers, id : Int32, fields : Array(Tuple(String, String)), final : Bool
+  record Output, id : Int32, bytes : Bytes, final : Bool
+  record Consumed, id : Int32, size : Int32
+  record Reset, id : Int32
+  alias Event = Bytes | Headers | Output | Consumed | Reset | Nil
+
+  # The owner fiber never waits for application reads. The advertised stream
+  # window bounds this ring. Only delivery to the app returns stream credit.
+  class Input < IO
+    WINDOW = 65_535
+    @lock = Lock.new
+    @ready = Channel(Nil).new(1)
+    @buffer = Bytes.new(WINDOW)
+    @offset = 0
+    @size = 0
+    @credit = 0
+    @done = false
+    @cancelled = false
+
+    def initialize(@id : Int32, @events : Channel(Event))
+    end
+
+    def push(bytes : Bytes)
+      @lock.synchronize do
+        raise IO::Error.new("Request exceeded its window") if @size + bytes.size > WINDOW
+        start = (@offset + @size) % WINDOW
+        n = Math.min(bytes.size, WINDOW - start)
+        bytes[0, n].copy_to(@buffer + start)
+        (bytes + n).copy_to(@buffer)
+        @size += bytes.size
+      end
+      select
+      when @ready.send(nil)
+      else
+      end
+    end
+
+    def finish(cancelled = false)
+      @lock.synchronize do
+        @done = true
+        @cancelled ||= cancelled
+      end
+      @ready.close
+    end
+
+    def read(slice : Bytes) : Int32
+      return 0 if slice.empty?
+      loop do
+        count = @lock.synchronize do
+          raise IO::Error.new("Request cancelled") if @cancelled
+          n = {slice.size, @size, WINDOW - @offset}.min
+          return 0 if n == 0 && @done
+          @buffer[@offset, n].copy_to(slice)
+          @offset = (@offset + n) % WINDOW
+          @size -= n
+          n
+        end
+        if count > 0
+          @credit += count
+          if @credit >= 16_384
+            @events.send(Consumed.new(@id, @credit))
+            @credit = 0
+          end
+          return count
+        end
+        @ready.receive?
+      end
+    rescue Channel::ClosedError
+      raise IO::Error.new("Connection closed")
+    end
+
+    def write(slice : Bytes) : Nil
+      raise IO::Error.new("Request bodies are read only")
+    end
+  end
+
+  class Stream
+    getter id : Int32
+    getter headers = HTTP::Headers.new
+    property method = ""
+    property path = ""
+    property authority : String?
+    property field_bytes = 0
+    property started = false
+    property rejected = false
+    property input : Input?
+    property received_end = false
+    property deferred = false
+    property pending : Output?
+    property progress = Kemal::HTTP2.now
+    @sent = Channel(Nil).new(1)
+
+    def initialize(@id, @events : Channel(Event))
+    end
+
+    def submit(fields, final)
+      check_open
+      @events.send(Headers.new(@id, fields, final))
+    rescue Channel::ClosedError
+      raise IO::Error.new("Connection closed")
+    end
+
+    # Retain the caller's slice only until libnghttp2 has copied it. A reset
+    # closes the acknowledgement channel even if the peer's window is zero.
+    def write(bytes : Bytes, final : Bool)
+      check_open
+      @events.send(Output.new(@id, bytes, final))
+      @sent.receive unless bytes.empty?
+    rescue Channel::ClosedError
+      raise IO::Error.new("HTTP/2 stream closed")
+    end
+
+    def reset
+      @events.send(Reset.new(@id)) unless @sent.closed?
+    rescue Channel::ClosedError
+    end
+
+    def done
+      @sent.close
+      @input.try &.finish(cancelled: true)
+    end
+
+    def provide(buffer, length, flags) : LibC::SSizeT
+      unless chunk = @pending
+        @deferred = true
+        return LibC::SSizeT.new(LibKemalH2::DEFERRED)
+      end
+      n = Math.min(length.to_i, chunk.bytes.size)
+      chunk.bytes.copy_to(buffer, n)
+      if n == chunk.bytes.size
+        @pending = nil
+        flags.value |= LibKemalH2::EOF if chunk.final
+        @sent.send(nil) unless chunk.bytes.empty?
+      else
+        @pending = Output.new(@id, chunk.bytes + n, chunk.final)
+      end
+      @progress = Kemal::HTTP2.now
+      LibC::SSizeT.new(n)
+    end
+
+    private def check_open
+      raise IO::Error.new("HTTP/2 stream closed") if @sent.closed?
+    end
+  end
+end

@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Build a disposable TLS server on loopback. Pass its ephemeral port to the
+# requested client as -p PORT. The client is responsible for its assertions.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+app=$1
+shift
+work=$(mktemp -d)
+cleanup() {
+  if [[ -n "${pid:-}" ]]; then
+    kill -TERM "$pid" 2>/dev/null || true
+    wait "$pid" || true
+  fi
+  if [[ -f "$work/server.log" ]]; then
+    grep -E 'Unhandled exception|Invalid memory access' "$work/server.log" >&2 || true
+  fi
+  rm -r "$work"
+}
+trap cleanup EXIT
+export TLS_CERT="$work/local.crt" TLS_KEY="$work/local.key"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' \
+  -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
+  -keyout "$TLS_KEY" -out "$TLS_CERT" 2>"$work/openssl.log" || { cat "$work/openssl.log"; exit 1; }
+flags=()
+if [[ "${RELEASE:-0}" == 1 ]]; then flags+=(--release); fi
+"${CRYSTAL:-crystal}" build "$app" ${flags[@]+"${flags[@]}"} -o "$work/server"
+"$work/server" --bind 127.0.0.1 --port 0 >"$work/server.log" 2>&1 &
+pid=$!
+for _ in {1..100}; do
+  port=$(sed -n 's/.*ready to lead at https:\/\/127.0.0.1:\([0-9]*\).*/\1/p' "$work/server.log" | head -1)
+  if [[ -n "$port" ]]; then break; fi
+  sleep 0.05
+done
+if [[ -z "$port" ]]; then cat "$work/server.log"; exit 1; fi
+"$@" -p "$port"
+kill -TERM "$pid"
+wait "$pid"
+pid=
+if grep -qE 'Unhandled exception|Invalid memory access' "$work/server.log"; then exit 1; fi

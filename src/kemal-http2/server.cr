@@ -1,7 +1,54 @@
 module Kemal::HTTP2
   class Server < HTTP::Server
-    def initialize(@handler : HTTP::Handler)
+    getter max_streams : Int32
+    getter idle_timeout : Time::Span
+    getter stream_timeout : Time::Span
+    getter handshake_timeout : Time::Span
+    @guard = Lock.new
+    @sessions = Set(Session).new
+    @stopping = false
+
+    def initialize(@handler : HTTP::Handler, @max_streams = 100,
+                   @idle_timeout = 60.seconds, @stream_timeout = 120.seconds,
+                   @handshake_timeout = 10.seconds)
+      raise ArgumentError.new("max_streams must be positive") unless @max_streams > 0
+      {@idle_timeout, @stream_timeout, @handshake_timeout}.each do |duration|
+        raise ArgumentError.new("timeouts must be positive") unless duration > Time::Span.zero
+      end
       super(@handler)
+    end
+
+    def active_sessions : Int32
+      @guard.synchronize { @sessions.size }
+    end
+
+    def close : Nil
+      sessions = @guard.synchronize do
+        @stopping = true
+        @sessions.to_a
+      end
+      sessions.each(&.stop)
+      super
+    end
+
+    # Close may run inside a route. Only the listener waits for the response
+    # frames, including those queued after Kemal's handler chain has returned.
+    def listen : Nil
+      super
+      deadline = Kemal::HTTP2.now + Kemal.config.shutdown_timeout
+      until active_sessions.zero?
+        if Kemal::HTTP2.now >= deadline
+          @guard.synchronize { @sessions.to_a }.each(&.force_close)
+          # Give the connection fibers a bounded opportunity to release
+          # readers and writers after interrupting blocked network I/O.
+          cleanup = Kemal::HTTP2.now + 1.second
+          until active_sessions.zero? || Kemal::HTTP2.now >= cleanup
+            sleep 5.milliseconds
+          end
+          break
+        end
+        sleep 5.milliseconds
+      end
     end
 
     protected def dispatch(io)
@@ -11,14 +58,26 @@ module Kemal::HTTP2
     private def serve(io)
       io.sync = false if io.is_a?(IO::Buffered)
       if io.is_a?(OpenSSL::SSL::Socket::Server)
+        previous = io.read_timeout
+        previous_write = io.write_timeout
+        io.read_timeout = @handshake_timeout
+        io.write_timeout = @handshake_timeout
         io.accept
+        io.write_timeout = previous_write
+        io.read_timeout = previous
         if io.alpn_protocol == "h2"
-          serve_h2(io)
+          raise IO::Error.new("HTTP/2 requires TLS 1.2+") if io.tls_version.in?("TLSv1", "TLSv1.1")
+          io.write_timeout = @stream_timeout
+          session = Session.new(self, io)
+          @guard.synchronize do
+            return if @stopping
+            @sessions.add(session)
+          end
+          session.run
           return
         end
       end
 
-      # The stdlib processor still owns HTTP/1.1, including WebSocket upgrades.
       {% if compare_versions(Crystal::VERSION, "1.22.0") < 0 %}
         @processor.process(io, io)
       {% else %}
@@ -31,93 +90,58 @@ module Kemal::HTTP2
         io.close
       rescue IO::Error | OpenSSL::SSL::Error
         # The peer may already have closed its side of the TLS connection.
+      ensure
+        @guard.synchronize { @sessions.delete(session) } if session
       end
     end
 
-    private def serve_h2(io)
-      # Readers waiting for request DATA need to wake up if their peer
-      # disconnects before END_STREAM. Only the receive loop touches this map.
-      readers = {} of Int32 => ::HTTP2::Data
-      connection = ::HTTP2::Connection.new(io, ::HTTP2::Connection::Type::SERVER)
-      # Stream#send_headers uses one mutable HPACK encoder per connection
-      # before taking the connection's frame write lock.
-      encoder_lock = Sync::Mutex.new
-      connection.read_client_preface
-      connection.write_settings
-      first = connection.receive
-      unless first && first.type.settings? && !first.flags.ack?
-        raise ::HTTP2::Error.protocol_error("Expected initial SETTINGS")
-      end
-
-      loop do
-        next unless frame = connection.receive
-        case frame.type
-        when .headers?
-          if frame.stream.trailers?
-            readers.delete(frame.stream.id)
-            next
-          end
-          if closed?
-            frame.stream.send_rst_stream(:refused_stream)
-          else
-            # Capture END_STREAM before another frame changes stream.state.
-            readers[frame.stream.id] = frame.stream.data unless frame.flags.end_stream?
-            spawn handle_stream(io, frame.stream, !frame.flags.end_stream?, encoder_lock)
-          end
-        when .data?
-          readers.delete(frame.stream.id) if frame.flags.end_stream?
-        when .rst_stream?
-          readers.delete(frame.stream.id).try &.close
-        when .goaway?
-          break
-        when .push_promise?
-          raise ::HTTP2::Error.protocol_error("Unexpected PUSH_PROMISE")
-        end
-      end
-    rescue ex : ::HTTP2::Error
-      connection.try &.close(error: ex)
-    ensure
-      readers.try &.each_value(&.close)
-      connection.try &.close
+    # :nodoc:
+    def dispatch_stream(stream, remote, local)
+      spawn handle_stream(stream, remote, local)
     end
 
-    private def handle_stream(io, stream, has_body, encoder_lock)
-      response = Kemal::HTTP2::Response.new(stream, stream.headers[":method"] == "HEAD", encoder_lock)
-      if stream.headers[":method"] == "CONNECT"
+    private def handle_stream(stream, remote, local)
+      response = Kemal::HTTP2::Response.new(stream, stream.method == "HEAD")
+      if stream.method == "CONNECT"
         response.respond_with_status(501)
         return
       end
-
+      if stream.path.bytesize > max_request_line_size
+        response.respond_with_status(414)
+        return
+      end
       begin
-        request = Kemal::HTTP2::Request.from_stream(stream, has_body)
+        request = Kemal::HTTP2::Request.from_stream(stream)
       rescue ArgumentError
         response.respond_with_status(400)
         return
       end
 
-      @handler.call(context_for(io, request, response))
+      @handler.call(context_for(request, response, remote, local))
       response.close
-    rescue ex : ::HTTP2::Error | IO::Error | HTTP::Server::ClientError
+    rescue ex : IO::Error | HTTP::Server::ClientError
       Kemal::Log.debug(exception: ex) { "HTTP/2 stream ended" }
-      abort_stream(stream)
+      stream.reset
     rescue ex
       Kemal::Log.error(exception: ex) { "Unhandled HTTP/2 stream exception" }
-      abort_stream(stream)
+      if response && !response.headers_sent?
+        begin
+          response.respond_with_status(500)
+        rescue IO::Error | HTTP::Server::ClientError
+          stream.reset
+        end
+      else
+        stream.reset
+      end
     end
 
-    private def abort_stream(stream)
-      stream.send_rst_stream(:internal_error) if stream.active?
-    rescue ::HTTP2::Error | IO::Error | OpenSSL::SSL::Error
-      # The client disconnected during the reset.
-    end
-
-    private def context_for(io, request, response)
+    private def context_for(request, response, remote, local)
       {% if compare_versions(Crystal::VERSION, "1.22.0") < 0 %}
-        request.remote_address = io.remote_address
-        request.local_address = io.local_address
+        request.remote_address = remote
+        request.local_address = local
         HTTP::Server::Context.new(request, response)
       {% else %}
-        HTTP::Server::Context.new(request, response, remote_address: io.remote_address, local_address: io.local_address)
+        HTTP::Server::Context.new(request, response, remote_address: remote, local_address: local)
       {% end %}
     end
   end

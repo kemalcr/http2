@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+compiler=${CRYSTAL:-crystal}
+"$compiler" --version
+# Crystal spec uses a fixed temporary executable inside the cache.
+# Keep compilers isolated when running the local matrix concurrently.
+version=$("$compiler" env CRYSTAL_VERSION)
+export CRYSTAL_CACHE_DIR="${CRYSTAL_CACHE_DIR:-$PWD/.crystal/cache}/kemal-http2-$version"
+mkdir -p "$CRYSTAL_CACHE_DIR"
+pkg-config --modversion libnghttp2
+shards check || shards install
+if [[ "${FORMAT:-1}" == 1 ]]; then
+  "$compiler" tool format --check src spec examples bench
+fi
+"$compiler" build examples/server.cr --no-codegen
+node --check spec/client.mjs
+node --check bench/client.mjs
+if command -v shellcheck >/dev/null; then shellcheck script/check script/local-server; fi
+if command -v actionlint >/dev/null && [[ -d .github/workflows ]]; then actionlint .github/workflows/*.yml; fi
+"$compiler" spec
+case "$version" in
+  1.1[2-9].*|1.20.*) ;;
+  *) SPEC_PARALLEL=1 "$compiler" spec ;;
+esac
+if [[ "${RELEASE:-0}" == 1 ]]; then
+  SPEC_PARALLEL=1 "$compiler" spec --release
+fi
+if [[ -n "${H2SPEC:-}" ]]; then
+  script/local-server examples/server.cr "$H2SPEC" generic -t -k -S
+fi

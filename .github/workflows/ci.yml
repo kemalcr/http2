@@ -6,7 +6,7 @@ on:
       crystal:
         description: Crystal version
         type: choice
-        options: [latest, "1.19.0"]
+        options: [latest, "1.12.0", "1.19.0"]
         default: latest
 
 permissions:
@@ -26,10 +26,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - run: shards install
-      - run: crystal tool format --check src spec examples
-        if: inputs.crystal == 'latest'
-      - run: crystal build examples/server.cr --no-codegen
-      - run: crystal spec
-      - run: SPEC_PARALLEL=1 crystal spec
-        if: inputs.crystal == 'latest'
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libnghttp2-dev
+      - run: script/check
+        env:
+          FORMAT: ${{ inputs.crystal == 'latest' && '1' || '0' }}

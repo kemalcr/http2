@@ -1,11 +1,8 @@
 name: kemal-http2
 version: 0.1.0-dev
-crystal: ">= 1.19.0, < 2.0.0"
+crystal: ">= 1.12.0, < 2.0.0"
 
 dependencies:
   kemal:
     github: kemalcr/kemal
     version: "~> 1.15.0"
-  http2:
-    github: ysbaddaden/http2
-    commit: a22c9f20c8606de51b4a5945a6f40ed76aa06786

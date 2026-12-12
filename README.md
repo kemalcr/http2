@@ -1,39 +1,33 @@
 # kemal-http2
 
-An experimental TLS server adapter for [Kemal](https://github.com/kemalcr/kemal/issues/783).
-It runs HTTP/2 streams through Kemal's middleware and routes. Clients that
-do not negotiate `h2` use Crystal's HTTP/1.1 processor on the same listener.
+TLS HTTP/2 for [Kemal](https://github.com/kemalcr/kemal/issues/783).
+Clients can negotiate `h2` or `http/1.1` on the same listener. Clients
+without ALPN use Crystal's HTTP/1.1 processor. Each HTTP/2 stream gets its
+own Kemal context and runs through the normal middleware and route chain.
 
-**Prototype for local evaluation.** The adapter requires Crystal 1.19+
-with OpenSSL and Kemal 1.15.x. Apps that only use Kemal keep their existing
-compiler requirements and dependencies.
+This is a private development build. Installing Kemal alone leaves its
+dependencies, compiler requirements and listener unchanged.
 
-## Try it locally
+## Requirements
 
-Install the dependencies and generate a one-day certificate for localhost.
-
-```sh
-shards install
-mkdir -p .crystal
-openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' \
-  -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
-  -keyout .crystal/local.key -out .crystal/local.crt
-TLS_CERT=.crystal/local.crt TLS_KEY=.crystal/local.key \
-  crystal run examples/server.cr -- --bind 127.0.0.1 --port 3443
-```
-
-In a second terminal, use curl with HTTP/2 support. The route prints the
-actual request version so an HTTP/1.1 fallback is visible.
+- Crystal 1.12+ (1.x) with OpenSSL and Kemal 1.15.x
+- [libnghttp2](https://nghttp2.org/documentation/programmers-guide.html)
+  and its development files at build time, with the matching shared library
+  installed in the runtime image for dynamically linked builds
+- Shards and pkg-config. Local tests also use Node.js 22+ and the OpenSSL CLI.
 
 ```sh
-curl --cacert .crystal/local.crt --http2 https://127.0.0.1:3443/
-curl --cacert .crystal/local.crt --http1.1 https://127.0.0.1:3443/
+# macOS
+brew install libnghttp2 pkg-config openssl@3
+
+# Debian / Ubuntu
+sudo apt-get install libnghttp2-dev libssl-dev pkg-config openssl
 ```
 
-## Use in a Kemal app
+## Add to a Kemal app
 
-Add the shard to the app's dependencies. Access to this private repository
-is required. Commit the app's shard.lock to reproduce the tested versions.
+With access to this repository, add the dependency and run `shards install`.
+Commit the application's `shard.lock` to pin the revision.
 
 ```yaml
 dependencies:
@@ -42,10 +36,9 @@ dependencies:
     branch: main
 ```
 
-Run `shards install`. Register routes and middleware before enabling the
-adapter. Pass a dedicated TLS context, since the adapter sets its ALPN
-protocol to `h2`. Avoid passing additional SSL options on the command line
-that replace that context.
+Register routes and middleware before enabling the listener. Use a dedicated
+TLS context. The adapter installs its ALPN callback on this context. Keep
+the same context when running the server, including when passing CLI options.
 
 ```crystal
 require "kemal-http2"
@@ -61,39 +54,108 @@ Kemal::HTTP2.enable(tls)
 Kemal.run
 ```
 
-Requiring the shard alone leaves server selection unchanged. The call to
-`enable` installs a server through `Kemal.config.server` and refuses to
-replace an existing instance.
+Requiring the shard leaves server selection unchanged. `enable` returns a
+`Kemal::HTTP2::Server` and refuses to replace an existing server.
 
-## How it works
+## Local smoke test
 
-- The protocol implementation is pinned to [ysbaddaden/http2 at a22c9f2](https://github.com/ysbaddaden/http2/tree/a22c9f20c8606de51b4a5945a6f40ed76aa06786).
-  We load `http2` for frames, HPACK and flow control. The upstream core
-  extends `HTTP::Headers` to allow pseudo-headers. The adapter avoids the
-  global server and response replacements in `http2/server`.
-- The server creates a Kemal context per stream. Incoming DATA is exposed
-  as a request body IO. Each request runs in its own fiber, allowing the
-  receive loop to process other streams and window updates.
-- The response output uses Crystal's buffering so Kemal can discard unsent
-  bodies on error. It writes HTTP/2 HEADERS and DATA frames directly, omits
-  connection-specific fields and serializes access to the HPACK encoder.
+From this checkout, generate a one-day certificate for loopback.
 
-## Tests
+```sh
+shards install
+mkdir -p .crystal
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj '/CN=localhost' \
+  -addext 'subjectAltName=DNS:localhost,IP:127.0.0.1' \
+  -keyout .crystal/local.key -out .crystal/local.crt
+TLS_CERT=.crystal/local.crt TLS_KEY=.crystal/local.key \
+  crystal run examples/server.cr -- --bind 127.0.0.1 --port 3443
+```
 
-Run `crystal spec` with the OpenSSL CLI and Node.js 22+ installed.
-The integration test generates a temporary certificate, binds a loopback
-port and uses Node's built-in HTTPS and HTTP/2 clients. It exercises routing,
-POST bodies, repeated cookies, 404/405/500, HEAD, 204, a response larger
-than the initial flow-control window, SSE, multiplexing and server shutdown.
-On Crystal 1.21+, run `SPEC_PARALLEL=1 crystal spec` to use four workers.
+Use a curl build with HTTP/2 support. Check that the first response reports
+`HTTP/2.0` and the second reports `HTTP/1.1`.
 
-## Limits and next steps
+```sh
+curl --cacert .crystal/local.crt --http2 https://127.0.0.1:3443/
+curl --cacert .crystal/local.crt --http1.1 https://127.0.0.1:3443/
+```
 
-- TLS only for HTTP/2. No h2c, CONNECT tunnels, WebSockets over HTTP/2,
-  server push or application access to trailers.
-- The adapter uses Crystal server and response internals. Recheck HTTP/1.1
-  fallback, response buffering and both compiler configurations on upgrades.
-- Basic shutdown is covered. Draining active streams with GOAWAY, cancellation
-  during flow-control waits, large uploads and sustained concurrency need
-  further work before production use.
-- Run protocol conformance and cross-platform tests before a release.
+## Operating the server
+
+Override individual settings with named arguments to `Kemal::HTTP2.enable`.
+
+| Option | Default | Scope |
+| --- | --- | --- |
+| `max_streams` | `100` | Concurrent streams per HTTP/2 connection |
+| `idle_timeout` | `60.seconds` | Idle HTTP/2 connection with no open streams |
+| `stream_timeout` | `120.seconds` | Stream without protocol progress, also the HTTP/2 socket write timeout |
+| `handshake_timeout` | `10.seconds` | Socket read and write timeout during TLS negotiation |
+
+Timeouts must be positive. The session checks inactivity once per second.
+Send SSE heartbeats more frequently than the stream timeout. Set the
+server's `max_headers_size` and `max_request_line_size` before listening to
+adjust the header list and request path limits. `server.active_sessions`
+reports open HTTP/2 sessions, excluding HTTP/1.1 connections and handshakes.
+
+`Kemal.config.max_request_body_size` applies to Kemal's parameter parsing.
+Code reading `env.request.body` directly must enforce its own total limit.
+Read large bodies incrementally. A stream with an open upload has a 65,535
+byte receive buffer. At 100 simultaneous uploads this accounts for about
+6.25 MiB per connection before handler, TLS and protocol overhead. Budget
+for concurrent connections separately.
+
+`Kemal.stop` stops accepting connections, sends GOAWAY and drains accepted
+HTTP/2 streams for up to `Kemal.config.shutdown_timeout`. Remaining transports
+are closed and the listener allows up to one second for cleanup. A reset or
+disconnect releases pending stream I/O. Application work outside that I/O
+needs its own cancellation or deadline. Kemal can also wait separately for
+handlers still running when the listener returns.
+
+## Design and scope
+
+- libnghttp2 handles frame parsing, HPACK, stream state and flow control.
+  The adapter owns the Crystal bindings, TLS transport and Kemal integration.
+  This avoids a dependency on a separate Crystal HTTP/2 shard. Include the
+  native library in the application's normal system package updates.
+- A single fiber owns OpenSSL and libnghttp2 for each HTTP/2 connection.
+  A reader passes encrypted chunks through a bounded queue. The session
+  returns stream window credit as the application reads. A response writer
+  waits for its current buffer to be consumed before reusing it.
+- TLS 1.2 or newer is required for HTTP/2. Use userspace OpenSSL. The
+  adapter depends on Crystal's socket BIO, request processor and response
+  internals. Recheck both protocols when changing the compiler or TLS stack.
+- HTTP/2 support excludes h2c, CONNECT tunnels, WebSockets over HTTP/2,
+  server push and application access to trailers. Use one writer per
+  response. Keep protocol upgrades on HTTP/1.1.
+
+## Check locally
+
+```sh
+script/check
+RELEASE=1 script/check
+CRYSTAL=/path/to/crystal-1.12.0 FORMAT=0 script/check
+H2SPEC=/path/to/h2spec RELEASE=1 script/check
+```
+
+The default command checks dependencies, formatting, the example and
+integration specs. Crystal 1.21+ also runs with four workers. Use the current
+compiler for formatting. The test server uses a temporary certificate and
+an ephemeral loopback port. Node clients verify ALPN, route and error
+handling, forms, JSON, uploads, stream cancellation, SSE, deadlines and
+shutdown. Optional h2spec runs only the strict `generic` suite over TLS.
+
+GitHub Actions is manual only. A dispatch runs one selected compiler.
+Pushes, pull requests and schedules do not start jobs.
+
+To compare connection reuse with a 2 ms route delay, run the local benchmark.
+
+```sh
+WORKERS=4 REQUESTS=25000 CONCURRENCY=32 RELEASE=1 \
+  script/local-server bench/server.cr node bench/client.mjs
+```
+
+The benchmark checks every status and response body, then reports throughput
+and latency for an HTTP/1.1 keep-alive pool and one HTTP/2 session. Loopback
+results depend on the workload and machine. Before deployment, test the
+intended client mix, TLS configuration, sustained load and shutdown budget
+on the target platform. The generic checks alone do not establish full
+[RFC 9113](https://www.rfc-editor.org/rfc/rfc9113.html) conformance.

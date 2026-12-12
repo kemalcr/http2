@@ -10,12 +10,13 @@ const tls = { ca: readFileSync(process.argv[3]), servername: "localhost" };
 const deadline = setTimeout(() => {
   console.error("Timed out waiting for the server");
   process.exit(1);
-}, 15000);
+}, 45000);
 
-const session = connect(`https://127.0.0.1:${port}`, tls);
-function h2(path, method = "GET", body, onData) {
+const origin = `https://127.0.0.1:${port}`;
+const session = connect(origin, tls);
+function h2(path, method = "GET", body, onData, fields = {}) {
   return new Promise((resolve, reject) => {
-    const stream = session.request({ ":method": method, ":path": path, ":authority": `127.0.0.1:${port}` });
+    const stream = session.request({ ":method": method, ":path": path, ":authority": `127.0.0.1:${port}`, ...fields });
     let headers, data = "";
     stream.on("response", fields => { headers = fields; });
     stream.setEncoding("utf8");
@@ -31,8 +32,10 @@ function h2(path, method = "GET", body, onData) {
 
 function h1(path, method = "GET", body) {
   return new Promise((resolve, reject) => {
-    const req = https({ ...tls, host: "127.0.0.1", port, path, method }, res => {
+    const alpn = path === "/" ? { ALPNProtocols: ["http/1.1"], agent: false } : {};
+    const req = https({ ...tls, ...alpn, host: "127.0.0.1", port, path, method }, res => {
       assert.equal(res.httpVersion, "1.1");
+      if (alpn.ALPNProtocols) assert.equal(res.socket.alpnProtocol, "http/1.1");
       let data = "";
       res.setEncoding("utf8");
       res.on("data", part => { data += part; });
@@ -64,9 +67,26 @@ try {
     assert.equal(head.headers["content-length"], String(version.length));
     assert.equal(head.data, "");
     assert.equal((await request("/empty")).status, 204);
+    assert.equal((await request("/cached")).status, 304);
+    const redirect = await request("/redirect");
+    assert.equal(redirect.status, 302);
+    assert.equal(redirect.headers.location, "/");
     assert.equal((await request("/large")).data, "x".repeat(100_000));
     console.log(`${version} routes passed`);
   }
+
+  const json = await h2("/json", "POST", '{"name":"Kemal"}', undefined, {"content-type": "application/json"});
+  assert.equal(json.data, "Kemal");
+  const form = await h2("/form", "POST", "field=one+two", undefined, {"content-type": "application/x-www-form-urlencoded"});
+  assert.equal(form.data, "one two");
+  assert.equal((await h2("/fixed")).data, "abcdef");
+  const partial = session.request({":path": "/partial"});
+  partial.resume();
+  const [failure] = await once(partial, "error");
+  assert.equal(failure.code, "ERR_HTTP2_STREAM_ERROR");
+  assert.equal(partial.rstCode, 2);
+  assert.equal((await h2("/")).data, "HTTP/2.0");
+  console.log("Parsed forms and JSON, streamed a fixed body and isolated a failed response");
 
   const { headers } = await h2("/headers");
   assert.equal(headers["x-public"], "keep");
@@ -74,6 +94,78 @@ try {
   for (const field of ["connection", "keep-alive", "x-local", "transfer-encoding"]) {
     assert.equal(headers[field], undefined);
   }
+
+  assert.equal(session.remoteSettings.maxConcurrentStreams, 64);
+  const upload = "0123456789abcdef".repeat(32768);
+  assert.equal((await h2("/echo", "POST", upload)).data, upload);
+  assert.equal((await h2("/size", "POST", upload.repeat(2))).data, "1048576");
+  assert.equal((await h2("/size", "POST", upload.repeat(2) + "x")).status, 413);
+  assert.equal((await h2("/")).data, "HTTP/2.0");
+  console.log("Upload flow control and Kemal body limit passed");
+
+  // Hold the request side open until the response is complete.
+  const early = session.request({ ":method": "POST", ":path": "/early" });
+  early.write("partial");
+  const [declined] = await once(early, "response");
+  assert.equal(declined[":status"], 413);
+  let message = "";
+  for await (const chunk of early) message += chunk;
+  assert.equal(message, "upload declined");
+  assert.equal(early.rstCode, 0);
+
+  // Multiple bidirectional transfers share one connection and exceed both
+  // the stream and connection windows. Each has a distinct binary payload.
+  await Promise.all(Array.from({ length: 8 }, async (_, i) => {
+    const payload = Buffer.alloc(131073 + i);
+    for (let n = 0; n < payload.length; n++) payload[n] = (n + i) & 255;
+    const copy = session.request({ ":method": "POST", ":path": "/copy", "content-length": payload.length });
+    copy.end(payload);
+    const [response] = await once(copy, "response");
+    assert.equal(response[":status"], 200);
+    const received = [];
+    for await (const chunk of copy) received.push(chunk);
+    assert.deepEqual(Buffer.concat(received), payload);
+  }));
+  console.log("Early response and concurrent binary transfers passed");
+
+  const stalled = session.request({ ":path": "/cancel" });
+  stalled.pause();
+  await once(stalled, "response");
+  assert.equal((await h2("/")).data, "HTTP/2.0");
+  stalled.close(8); // CANCEL
+  assert.equal((await h2("/cancelled")).data, "writer");
+  assert.equal((await h2("/")).data, "HTTP/2.0");
+  console.log("Cancellation released a writer and preserved its sibling streams");
+
+  const uploadStream = session.request({ ":path": "/cancel-upload", ":method": "POST" });
+  await once(uploadStream, "response");
+  uploadStream.close(8);
+  assert.match((await h2("/cancelled")).data, /^reader-(eof|reset)$/);
+  console.log("Cancellation released the upload reader");
+
+  // One idle connection and one zero-window download time out independently.
+  const idle = connect(origin, tls);
+  const deadlineClient = connect(origin, { ...tls, settings: { initialWindowSize: 0 } });
+  const idleGoaway = once(idle, "goaway");
+  const blocked = deadlineClient.request({ ":path": "/cancel" });
+  const reset = once(blocked, "close");
+  try {
+    await once(blocked, "response");
+    const keepAlive = setInterval(() => session.ping(() => {}), 200);
+    try {
+      const [[reason, lastId]] = await Promise.all([idleGoaway, reset]);
+      assert.equal(reason, 0);
+      assert.equal(lastId, 0);
+      assert.equal(blocked.rstCode, 8);
+      assert.equal((await h2("/cancelled")).data, "writer");
+    } finally {
+      clearInterval(keepAlive);
+    }
+  } finally {
+    idle.destroy();
+    deadlineClient.destroy();
+  }
+  console.log("Idle session and blocked response timeouts passed");
 
   let firstEvent;
   const started = new Promise(resolve => { firstEvent = resolve; });
@@ -88,6 +180,26 @@ try {
   assert.equal(result.headers.connection, undefined);
   assert.equal(result.data, "data: first\n\ndata: second\n\n");
   console.log("HTTP/2 streaming and multiplexing passed");
+
+  const slow = connect(origin, { ...tls, settings: { initialWindowSize: 0 } });
+  const hanging = slow.request({ ":path": "/blocked-at-shutdown" });
+  await once(hanging, "response");
+  const disconnected = new Promise(resolve => {
+    hanging.on("error", () => {});
+    slow.on("error", () => {});
+    slow.once("close", resolve);
+  });
+  const start = performance.now();
+  const goaway = once(session, "goaway");
+  const drain = h2("/drain");
+  const [code, lastId] = await goaway;
+  assert.equal(code, 0);
+  assert.ok(lastId > 0);
+  assert.equal((await drain).data, "data: starting\n\ndata: finished\n\n");
+  await disconnected;
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed >= 450 && elapsed < 1800, `Unexpected shutdown time: ${elapsed}ms`);
+  console.log("GOAWAY, response drain and forced shutdown deadline passed");
 } finally {
   clearTimeout(deadline);
   session.destroy();

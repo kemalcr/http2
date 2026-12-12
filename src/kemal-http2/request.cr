@@ -7,21 +7,15 @@ module Kemal::HTTP2
       "HTTP/2.0"
     end
 
-    def self.from_stream(stream : ::HTTP2::Stream, has_body : Bool) : self
-      fields = stream.headers
-      headers = HTTP::Headers.new
-      fields.each do |name, values|
-        next if name.starts_with?(':')
-        if name == "cookie"
-          headers[name] = values.join("; ")
-        else
-          headers[name] = values
-        end
+    def self.from_stream(stream : Stream) : self
+      headers = stream.headers
+      if cookies = headers.get?("cookie")
+        headers["Cookie"] = cookies.join("; ")
       end
-      if authority = fields[":authority"]?
+      if authority = stream.authority
         headers["Host"] = authority
       end
-      new(fields[":method"], fields[":path"], headers, has_body ? stream.data : nil)
+      new(stream.method, stream.path, headers, stream.input)
     end
   end
 end
