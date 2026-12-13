@@ -1,11 +1,24 @@
-# 0.1.0-alpha
+# 0.1.0-alpha.1
 
-This private candidate adds HTTP/2 over TLS with HTTP/1.1 fallback to
+This experimental adapter adds HTTP/2 over TLS with HTTP/1.1 fallback to
 Kemal 1.15.x. It requires libnghttp2 and a compatible OpenSSL runtime.
 Use a dedicated TLS context and call `Kemal::HTTP2.enable(tls)` after
 registering routes and middleware. Applications that pre-bind a listener
 should call `bind_tls` on the returned server with the same context.
 Let `Kemal.run` return after `Kemal.stop` so the listener can drain.
+
+## Changes since 0.1.0-alpha
+
+- A normal stream close preserves unread upload bytes and EOF. Cancelling
+  a stream still wakes blocked readers and releases their buffers.
+- TLS negotiation and HTTP/2 writes respect shorter socket timeouts.
+- Response length checks use the headers sent to the client. An error page
+  that replaces a buffered HTTP/2 download drops its old length, coding,
+  attachment name and partial range.
+- When Kemal's compression middleware handles an exception before the first
+  flush, the adapter restores the original output for the error page.
+  HTTP/1.1 fallback still uses the installed Kemal version's error handling.
+- The soak report checks sample ordering and cumulative counts.
 
 ## Integration checks
 
@@ -19,7 +32,7 @@ following cases.
 - Gzip decoding, conditional GET with ETag, HEAD and a 404 response.
 - 32 concurrent health checks on one HTTP/2 connection and clean shutdown.
 
-## Before a public release
+## Before production use
 
 Review the [listener limits](../README.md#operating-the-server) and
 [validation results](local-validation.md) before deploying. Check memory

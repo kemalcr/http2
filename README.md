@@ -5,7 +5,7 @@ Clients can negotiate `h2` or `http/1.1` on the same listener. Clients
 without ALPN use Crystal's HTTP/1.1 processor. Each HTTP/2 stream gets its
 own Kemal context and runs through the normal middleware and route chain.
 
-This is a private experimental alpha for integration testing. Installing
+This is an experimental alpha for integration testing. Installing
 Kemal alone leaves its dependencies, compiler requirements and listener
 unchanged. See the [alpha notes](docs/alpha.md) for compatibility and
 validation limits.
@@ -37,14 +37,14 @@ sudo apt-get install libnghttp2-dev libssl-dev pkg-config openssl
 
 ## Add to a Kemal app
 
-With access to this repository, add the dependency and run `shards install`.
+Add the dependency to `shard.yml` and run `shards install`.
 Commit the application's `shard.lock` to pin the revision.
 
 ```yaml
 dependencies:
   kemal-http2:
     github: kemalcr/kemal-http2
-    version: 0.1.0-alpha
+    version: 0.1.0-alpha.1
 ```
 
 To test a sibling checkout, replace `github: kemalcr/kemal-http2` with
@@ -288,7 +288,8 @@ uses a fresh HTTP/2 session on the shared listener. Shutdown runs last.
 `script/check` always clears the filter and runs all scenarios.
 
 The default command checks dependencies, formatting, the example and
-integration specs. Crystal 1.21+ also runs with four workers. Use the current
+integration specs. Crystal 1.21+ also runs with four workers and Kemal's
+compression middleware enabled. Use the current
 compiler for formatting. The test server uses a temporary certificate and
 an ephemeral loopback port. Node clients verify ALPN, route and error
 handling, forms, JSON, file ranges, content coding, multipart uploads,
@@ -475,3 +476,7 @@ intended client mix, TLS configuration, sustained load and shutdown budget
 on the target platform. The h2spec suite covers HTTP/2 and HPACK as
 specified in RFCs 7540 and 7541. A passing run is not an exhaustive
 assessment of [RFC 9113](https://www.rfc-editor.org/rfc/rfc9113.html).
+
+## License
+
+[MIT](LICENSE)
