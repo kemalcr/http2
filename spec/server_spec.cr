@@ -84,6 +84,16 @@ get "/fixed" do |env|
   "def"
 end
 
+get "/late-length/:mode" do |env|
+  response = env.response
+  response.content_length = 6 if env.params.url["mode"] == "fixed"
+  response.print "abc"
+  response.flush
+  # Middleware can still edit the map after the headers went on the wire.
+  response.headers["Content-Length"] = "3"
+  "def"
+end
+
 get "/partial" do |env|
   env.response.content_length = 6
   env.response.print "abc"

@@ -2,6 +2,16 @@ require "spec"
 require "../src/kemal-http2"
 
 describe Kemal::HTTP2::Response do
+  it "checks for missing bytes even if middleware deletes the committed length" do
+    events = Channel(Kemal::HTTP2::Event).new(2)
+    stream = Kemal::HTTP2::Stream.new(1, events)
+    response = Kemal::HTTP2::Response.new(stream, false)
+    response.content_length = 6
+    response.flush
+    response.headers.delete("Content-Length")
+    expect_raises(IO::Error, "Incomplete response") { response.close }
+  end
+
   it "queues hints only before the final HTTP/2 headers" do
     request = HTTP::Request.new("GET", "/")
     hints = HTTP::Headers{"Link" => "</page.css>; rel=preload"}

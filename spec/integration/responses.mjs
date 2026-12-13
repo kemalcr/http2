@@ -27,4 +27,11 @@ export default async function responses({ session, h2 }) {
   await delivered;
   assert.equal(body, "acknowledged");
   console.log("Explicit flush delivers headers and cookies before body");
+
+  for (const mode of ["fixed", "streamed"]) {
+    const reply = await h2("/late-length/" + mode);
+    assert.equal(reply.headers["content-length"], mode === "fixed" ? "6" : undefined);
+    assert.equal(reply.data, "abcdef");
+  }
+  assert.equal((await h2("/")).data, "HTTP/2.0");
 }

@@ -48,8 +48,12 @@ module Kemal::HTTP2
       # discards that buffer. HEAD and 304 may describe a representation.
       headers.delete("Content-Length") if status.no_content? || status.reset_content?
       fields = fields_for(status_code.to_s, headers)
+      # Middleware can still edit the header map after a flush. Validate
+      # writes against the length sent in the final HEADERS block.
+      body = body_output
+      body.declared_length = fields.find { |name, _| name == "content-length" }.try { |field| field[1].to_i64? }
       mark_headers_written
-      @stream.submit(fields, body_output.bodyless? || headers["Content-Length"]?.try(&.to_i64?) == 0)
+      @stream.submit(fields, body.bodyless? || body.declared_length == 0)
     end
 
     private def fields_for(code, headers, *, interim = false)
@@ -68,6 +72,7 @@ module Kemal::HTTP2
     # Retain stdlib buffering, cookie handling and reset. Only a single
     # response block per stream may be outstanding, even for a large file.
     private class Body < HTTP::Server::Response::Output
+      property declared_length : Int64?
       @ending = false
       @finished = false
       @written = 0_i64
@@ -93,7 +98,7 @@ module Kemal::HTTP2
         ensure_headers_written
         return if bodyless?
         @written += slice.size
-        if length = response.headers["Content-Length"]?.try(&.to_i64?)
+        if length = @declared_length
           raise IO::Error.new("Body exceeds Content-Length") if @written > length
           raise IO::Error.new("Incomplete response") if @ending && @written != length
         end
@@ -106,7 +111,7 @@ module Kemal::HTTP2
         @ending = true
         super
         return if bodyless?
-        if length = response.headers["Content-Length"]?.try(&.to_i64?)
+        if length = @declared_length
           raise IO::Error.new("Incomplete response") unless @written == length
           return if length.zero?
         end
