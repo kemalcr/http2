@@ -234,16 +234,21 @@ module Kemal::HTTP2
         current.busy = true
         current
       end
-      @handler.call(context)
-      # An upgrade keeps the connection until the upgrade handler exits.
-      return if context.response.upgrade_handler
-      # The processor normally finishes the response after the handler.
-      # Keep the socket busy through the final buffered write.
-      context.response.close
-      client.io.flush
-      @guard.synchronize do
-        client.busy = false
-        finish_handler
+      begin
+        @handler.call(context)
+        return if context.response.upgrade_handler
+        # Keep the socket busy through the final buffered write.
+        context.response.close
+        client.io.flush
+      ensure
+        # RequestProcessor may reuse the connection after ClientError.
+        # Only an upgrade keeps its slot until connection teardown.
+        unless context.response.upgrade_handler
+          @guard.synchronize do
+            client.busy = false
+            finish_handler
+          end
+        end
       end
     end
 

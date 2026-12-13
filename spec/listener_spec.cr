@@ -13,6 +13,10 @@ private class ListenerHandler
       return
     end
     context.response.print "ok"
+    if context.request.path == "/client-error"
+      context.response.close
+      raise HTTP::Server::ClientError.new("simulated client error")
+    end
   end
 end
 
@@ -142,6 +146,25 @@ describe Kemal::HTTP2::Server do
         before.completed_requests.should eq(0)
         server.stats.completed_requests.should eq(2)
       end
+    end
+  end
+
+  it "returns a handler slot when the HTTP/1.1 processor recovers from a client error" do
+    with_listener(tls: false, max_handlers: 1) do |server, address|
+      TCPSocket.open(address.address, address.port) do |socket|
+        socket.read_timeout = 2.seconds
+        ["/client-error", "/"].each do |path|
+          socket << "GET #{path} HTTP/1.1\r\nHost: localhost\r\n\r\n"
+          socket.flush
+          response = HTTP::Client::Response.from_io(socket)
+          response.status_code.should eq(200)
+          response.body.should eq("ok")
+        end
+      end
+      wait_for_listener { server.active_connections.zero? }
+      server.active_handlers.should eq(0)
+      server.stats.completed_requests.should eq(2)
+      server.stats.rejected_http1_requests.should eq(0)
     end
   end
 
