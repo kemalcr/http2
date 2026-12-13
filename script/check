@@ -28,7 +28,7 @@ if command -v actionlint >/dev/null && [[ -d .github/workflows ]]; then actionli
 "$compiler" spec
 case "$version" in
   1.1[2-9].*|1.20.*) ;;
-  *) SPEC_PARALLEL=1 "$compiler" spec ;;
+  *) SPEC_PARALLEL=1 SPEC_GZIP=1 "$compiler" spec ;;
 esac
 if [[ "${VARIANTS:-0}" == 1 ]]; then
   "$compiler" spec -Dwithout_zlib

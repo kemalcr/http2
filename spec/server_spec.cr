@@ -319,6 +319,7 @@ describe Kemal::HTTP2 do
         Kemal.config.logging = false
         Kemal.config.shutdown_timeout = 500.milliseconds
         Kemal.config.max_request_body_size = 1_048_576
+        gzip true if ENV["SPEC_GZIP"]?
         # An invalid option must not freeze the middleware chain on retry.
         before = Kemal.config.handlers.dup
         previous_tls = Kemal.config.ssl

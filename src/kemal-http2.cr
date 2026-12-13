@@ -7,6 +7,7 @@ require "kemal"
 {% else %}
   require "./kemal-http2/compat/runtime"
   require "./kemal-http2/compat/openssl"
+  require "./kemal-http2/compat/compress_handler"
   require "./kemal-http2/*"
 {% end %}
 
@@ -19,7 +20,12 @@ module Kemal::HTTP2
     Transport.validate(tls)
     server = Server.new(**options) do
       config.setup
-      HTTP::Server.build_middleware(config.handlers)
+      # Kemal 1.15.0 installs Crystal's compressor directly. Leave custom
+      # handlers and versions that already provide their own wrapper alone.
+      handlers = config.handlers.map do |handler|
+        handler.class == HTTP::CompressHandler ? CompressHandler.new : handler
+      end
+      HTTP::Server.build_middleware(handlers)
     end
     Transport.configure(tls)
     config.ssl = tls

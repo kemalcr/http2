@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 
-export default async function responses({ session, h2 }) {
+export default async function responses({ session, h1, h2 }) {
   const noContent = await h2("/no-content");
   assert.equal(noContent.status, 204);
   assert.equal(noContent.headers["content-length"], undefined);
@@ -38,6 +38,20 @@ export default async function responses({ session, h2 }) {
   const errorPage = await h2("/error");
   assert.equal(errorPage.status, 500);
   assert.ok(errorPage.data.length > 0);
+  if (process.env.SPEC_GZIP) {
+    for (const request of [h1, h2]) {
+      const reply = await request("/buffered-error");
+      assert.equal(reply.status, 500);
+      assert.equal(reply.headers["content-encoding"], undefined);
+      assert.equal(reply.data, errorPage.data);
+    }
+    for (const coding of ["gzip", "deflate"]) {
+      const reply = await h2("/error", "GET", undefined, undefined, { "accept-encoding": coding });
+      assert.equal(reply.status, 500);
+      assert.equal(reply.headers["content-encoding"], undefined);
+      assert.equal(reply.data, errorPage.data);
+    }
+  }
   const replaced = await h2("/buffered-error");
   assert.equal(replaced.status, 500);
   assert.equal(replaced.headers["x-request-id"], "kept");
