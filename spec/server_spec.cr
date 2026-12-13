@@ -26,6 +26,20 @@ post "/early" do |env|
   "upload declined"
 end
 
+completed_upload = Channel(IO).new(1)
+post "/upload-eof" do |env|
+  body = env.request.body.not_nil!
+  data = body.gets_to_end
+  completed_upload.send(body)
+  data
+end
+
+get "/upload-eof" do
+  completed_upload.receive.read_byte.nil? ? "eof" : "data"
+rescue IO::Error
+  "cancelled"
+end
+
 post "/json" do |env|
   env.params.json["name"].as(String)
 end

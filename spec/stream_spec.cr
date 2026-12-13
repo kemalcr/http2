@@ -90,6 +90,31 @@ describe Kemal::HTTP2::Input do
 end
 
 describe Kemal::HTTP2::Stream do
+  it "preserves unread bytes after normal completion but cancels early responses and resets" do
+    events = Channel(Kemal::HTTP2::Event).new(1)
+    cases = [
+      {true, LibKemalH2::NO_ERROR, "body"},
+      {false, LibKemalH2::NO_ERROR, nil},
+      {true, LibKemalH2::CANCEL, nil},
+    ]
+    cases.each do |ended, code, expected|
+      stream = Kemal::HTTP2::Stream.new(1, events)
+      input = Kemal::HTTP2::Input.new(1, events)
+      stream.input = input
+      input.push("body".to_slice)
+      stream.received_end = ended
+      input.finish if ended
+      stream.done(code)
+      if expected
+        input.gets_to_end.should eq(expected)
+        input.read_byte.should be_nil
+      else
+        expect_raises(IO::Error, "Request cancelled") { input.read_byte }
+      end
+      input.@buffer.size.should eq(0)
+    end
+  end
+
   it "drops unread upload and pending response buffers on cancellation" do
     events = Channel(Kemal::HTTP2::Event).new(1)
     stream = Kemal::HTTP2::Stream.new(1, events)

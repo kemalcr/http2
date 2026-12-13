@@ -192,10 +192,14 @@ module Kemal::HTTP2
     rescue Channel::ClosedError
     end
 
-    def done
+    def done(code : UInt32? = nil)
       @pending = nil
       @sent.close
-      @input.try &.finish(cancelled: true)
+      # END_STREAM already finished the input. Preserve buffered bytes and
+      # EOF on a normal close. An early response can reset with NO_ERROR.
+      unless @received_end && code == LibKemalH2::NO_ERROR
+        @input.try &.finish(cancelled: true)
+      end
     end
 
     def provide(buffer, length, flags) : LibC::SSizeT

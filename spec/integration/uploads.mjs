@@ -28,6 +28,10 @@ export default async function uploads({ session, h2 }) {
   assert.equal(unsupported.status, 417);
   console.log("100 Continue and final response handling passed");
 
+  // The second request runs after the first response has ended on the wire.
+  assert.equal((await h2("/upload-eof", "POST", "done")).data, "done");
+  assert.equal((await h2("/upload-eof")).data, "eof");
+
   // Cross both socket read sizes and return to a small request on the same
   // connection. TLS records and DATA frames can split at different offsets.
   for (const size of [4095, 4096, 4097, 16383, 16384, 16385, 37]) {
