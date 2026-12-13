@@ -3,7 +3,9 @@
 ## Choosing a starting point
 
 For a small app that serves short responses, start by testing 128 active
-handlers on one CPU and 256 on two CPUs. Include HTTP/1.1 in that budget.
+handlers on one CPU and 256 on two CPUs. The adapter defaults to
+128 handlers and 256 connections. To test 256 handlers, pass
+`max_handlers: 256` to `Kemal::HTTP2.enable`. Include HTTP/1.1 in that budget.
 Size connection limits separately for idle keep-alive, SSE and upgrades.
 Allow room for database connections, caches and any other processes.
 An SSE request holds a handler for its lifetime, so these starting points

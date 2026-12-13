@@ -16,11 +16,14 @@ dependencies, compiler requirements and listener unchanged.
   installed in the runtime image for dynamically linked builds
 - Shards and pkg-config. Local tests also use Node.js 22+ and the OpenSSL CLI.
 
-For parallel deployments, use a maintained Crystal release that includes
-the [1.22.1 fix for concurrent select timeouts](https://github.com/crystal-lang/crystal/pull/17640).
-We tested 1.22.3 with four workers. See the
-[scheduler comparison](docs/local-validation.md#parallel-scheduler-compatibility)
-for the limits of the amd64 checks.
+For production, use a maintained Crystal 1.x release with the
+[1.22.3 security fixes](https://github.com/crystal-lang/crystal/releases/tag/1.22.3),
+including validation of HTTP/1.1 chunk sizes. Update OpenSSL and
+libnghttp2 through your system package manager. The 1.12 minimum is
+for source compatibility. We tested 1.22.3 with four workers.
+The [scheduler comparison](docs/local-validation.md#parallel-scheduler-compatibility)
+covers the [1.22.1 fix for concurrent select timeouts](https://github.com/crystal-lang/crystal/pull/17640)
+and the limits of the amd64 checks.
 
 ```sh
 # macOS
@@ -57,14 +60,15 @@ end
 tls = OpenSSL::SSL::Context::Server.new
 tls.certificate_chain = ENV["TLS_CERT"]
 tls.private_key = ENV["TLS_KEY"]
-Kemal::HTTP2.enable(tls, max_connections: 256, max_handlers: 128, fallback_timeout: 60.seconds)
+Kemal::HTTP2.enable(tls)
 Kemal.run
 ```
 
 Requiring the shard leaves server selection unchanged. `enable` returns a
 `Kemal::HTTP2::Server` and refuses to replace an existing server.
-The example sets finite limits. Size them for your file descriptor budget,
-memory per request, upstream pools and expected long-lived requests.
+The [default limits](#operating-the-server) allow 256 connections and
+128 running handlers across both protocols. Size them for your file
+descriptor budget, memory per request, upstream pools and long-lived requests.
 
 ## Early Hints
 
@@ -116,19 +120,25 @@ Override individual settings with named arguments to `Kemal::HTTP2.enable`.
 
 | Option | Default | Scope |
 | --- | --- | --- |
-| `max_connections` | `nil` | Optional socket limit across all listeners on the server |
-| `max_handlers` | `nil` | Optional limit on running handlers across HTTP/2 and HTTP/1.1 on the server |
+| `max_connections` | `256` | Socket limit across all listeners on the server |
+| `max_handlers` | `128` | Running handlers across HTTP/2 and HTTP/1.1 on the server |
 | `max_streams` | `100` | Per connection, caps both open HTTP/2 streams and running handlers, including handlers still running after a reset |
 | `idle_timeout` | `60.seconds` | Idle HTTP/2 connection with no open streams |
 | `stream_timeout` | `120.seconds` | Stream without protocol progress, also the HTTP/2 socket write timeout |
 | `handshake_timeout` | `10.seconds` | Socket read and write timeout during TLS negotiation |
-| `fallback_timeout` | `nil` | Optional HTTP/1.1 socket read and write timeout after negotiation, including keep-alive and upgrades |
+| `fallback_timeout` | `60.seconds` | HTTP/1.1 socket read and write timeout after negotiation, including keep-alive and upgrades |
 
-Set a positive `max_connections` to limit concurrent connections. Each socket
-counts from acceptance through close, including TLS negotiation, HTTP/2
-and HTTP/1.1. At capacity, the server closes additional sockets before TLS
-negotiation. No HTTP response can be sent at this point. The default leaves
-admission control to the deployment.
+**Upgrading from unlimited defaults.** Omitting `max_connections`,
+`max_handlers` or `fallback_timeout` now applies the limits above.
+Explicit positive values still take precedence. Passing `nil` for either
+capacity limit disables that limit. Passing `fallback_timeout: nil`
+leaves HTTP/1.1 socket timeouts unchanged. Check idle intervals on
+upgraded connections and long-lived HTTP/1.1 responses before upgrading.
+
+Each socket counts from acceptance through close, including TLS
+negotiation, HTTP/2 and HTTP/1.1. At capacity, the server closes
+additional sockets before TLS negotiation. No HTTP response can be sent
+at this point.
 
 A handler occupies a slot until it returns, even if its response has
 finished or its HTTP/2 connection has closed. An HTTP/1.1 upgrade retains
@@ -152,6 +162,8 @@ timeouts apply to individual blocking operations. Use application deadlines
 for total request duration and work independent of network I/O.
 
 `Kemal.config.max_request_body_size` applies to Kemal's parameter parsing.
+Budget for concurrent requests. With 128 active handlers, buffering
+8 MiB per handler would consume 1 GiB for request bodies alone.
 Code reading `env.request.body` directly must enforce its own total limit.
 Read large bodies incrementally. The receive buffer allocates on the
 first nonempty DATA chunk. It starts at 4 KiB for small uploads and grows
@@ -310,7 +322,9 @@ configurations, workload and observed measurements. The
 [small server measurements](docs/small-server.md) cover CPU quotas,
 handler concurrency and memory for long-lived requests.
 
-To compare connection reuse with a 2 ms route delay, run the local benchmark.
+The loopback fixture in `bench/server.cr` allows 1,024 connections and
+1,024 handlers to accommodate high-concurrency trials. To compare
+connection reuse with a 2 ms route delay, run the local benchmark.
 
 ```sh
 WORKERS=4 REQUESTS=25000 CONCURRENCY=32 RELEASE=1 \

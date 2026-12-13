@@ -88,6 +88,20 @@ while the listener tracks those closures separately from handler exits.
 
 ## Listener limits and TLS
 
+A separate macOS arm64 loopback check at `4030cb6` used Crystal 1.22.3
+and `Kemal::HTTP2.enable(tls)` without overrides. It established 256 TLS
+connections, verified that the next connection was refused, closed one
+and received a 200 response on a new connection. After releasing those
+connections, the client held 128 uploads across two HTTP/2 sessions.
+An additional stream received `REFUSED_STREAM` and an HTTP/1.1 request
+received 503. Both protocols returned 200 after the uploads finished.
+An idle HTTP/1.1 socket closed after 60 seconds.
+
+The adapter specs cover default values, independent `nil` overrides
+and handler slot reuse. The integration suite uses smaller explicit
+limits so it can check admission and timeouts without opening hundreds
+of connections or waiting a full minute.
+
 The build with `max_handlers` and `fallback_timeout` passed 18 adapter
 specs and 147 strict h2spec cases on each of the six compiler and host
 pairs above. The Node test held 15 handlers on one HTTP/2 connection,
