@@ -46,6 +46,27 @@ describe Kemal::HTTP2::Input do
     input.read_byte.should be_nil
   end
 
+  it "releases the upload buffer after both the last read and END_STREAM" do
+    events = Channel(Kemal::HTTP2::Event).new(1)
+    input = Kemal::HTTP2::Input.new(3, events)
+    data = Bytes.new(32_768, 42_u8)
+    input.push(data)
+    input.finish
+    output = Bytes.new(data.size)
+    input.read_fully(output)
+    output.should eq(data)
+    input.@buffer.size.should eq(0)
+    events.close
+    events.receive?.should be_nil
+
+    input = Kemal::HTTP2::Input.new(5, Channel(Kemal::HTTP2::Event).new(1))
+    input.push(data)
+    input.read_fully(output)
+    input.finish
+    input.@buffer.size.should eq(0)
+    input.read_byte.should be_nil
+  end
+
   it "wakes a pending read on reset even without an END_STREAM" do
     input = Kemal::HTTP2::Input.new(1, Channel(Kemal::HTTP2::Event).new)
     outcome = Channel(Bool).new(1)
@@ -69,6 +90,19 @@ describe Kemal::HTTP2::Input do
 end
 
 describe Kemal::HTTP2::Stream do
+  it "drops unread upload and pending response buffers on cancellation" do
+    events = Channel(Kemal::HTTP2::Event).new(1)
+    stream = Kemal::HTTP2::Stream.new(1, events)
+    input = Kemal::HTTP2::Input.new(1, events)
+    stream.input = input
+    input.push(Bytes.new(Kemal::HTTP2::Input::WINDOW))
+    stream.pending = Kemal::HTTP2::Output.new(1, Bytes.new(32_768), false)
+    stream.done
+    stream.pending.nil?.should be_true
+    input.@buffer.size.should eq(0)
+    expect_raises(IO::Error, "Request cancelled") { input.read_byte }
+  end
+
   it "never dispatches rejected streams or a second handler for trailers" do
     stream = Kemal::HTTP2::Stream.new(1, Channel(Kemal::HTTP2::Event).new)
     stream.dispatch_state.pending?.should be_true

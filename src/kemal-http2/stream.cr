@@ -57,8 +57,16 @@ module Kemal::HTTP2
       @lock.synchronize do
         @done = true
         @cancelled ||= cancelled
+        release_buffer if @cancelled || @size.zero?
       end
       @ready.close
+    end
+
+    # The handler may keep the request alive after finishing its upload.
+    # Caller holds @lock and no more body bytes are expected.
+    private def release_buffer
+      @buffer = Bytes.empty
+      @offset = @size = 0
     end
 
     def read(slice : Bytes) : Int32
@@ -72,6 +80,12 @@ module Kemal::HTTP2
           @buffer[@offset, n].copy_to(slice)
           @offset = (@offset + n) % @buffer.size
           @size -= n
+          # After END_STREAM the peer no longer needs stream credit.
+          # Deliver the remaining bytes without waiting on the event queue.
+          if @done
+            release_buffer if @size.zero?
+            return n
+          end
           n
         end
         if count > 0
@@ -179,6 +193,7 @@ module Kemal::HTTP2
     end
 
     def done
+      @pending = nil
       @sent.close
       @input.try &.finish(cancelled: true)
     end

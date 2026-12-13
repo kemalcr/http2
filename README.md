@@ -167,8 +167,9 @@ Budget for concurrent requests. With 128 active handlers, buffering
 Code reading `env.request.body` directly must enforce its own total limit.
 Read large bodies incrementally. The receive buffer allocates on the
 first nonempty DATA chunk. It starts at 4 KiB for small uploads and grows
-with unread bytes up to the 65,535-byte stream window. Its capacity stays
-at the high-water mark for that stream. At 100 fully buffered uploads,
+with unread bytes up to the 65,535-byte stream window. The adapter releases
+the buffer once the upload has ended and the last byte has been read.
+Cancellation discards unread data immediately. At 100 fully buffered uploads,
 budget about 6.25 MiB per connection for the live rings, plus temporary
 allocations, handler, TLS and protocol overhead.
 

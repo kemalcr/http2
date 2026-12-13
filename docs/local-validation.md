@@ -88,6 +88,12 @@ while the listener tracks those closures separately from handler exits.
 
 ## Listener limits and TLS
 
+An HTTP/1.1 keep-alive regression test sets the handler limit to one.
+The first request completes its response and raises a simulated
+`HTTP::Server::ClientError`. The second request on that connection
+previously received 503. It now succeeds, and the server counts two
+completed handlers, no rejections and no remaining reservations.
+
 A separate macOS arm64 loopback check at `4030cb6` used Crystal 1.22.3
 and `Kemal::HTTP2.enable(tls)` without overrides. It established 256 TLS
 connections, verified that the next connection was refused, closed one
@@ -335,6 +341,15 @@ the control request. The client verifies both events and the echoed
 upload for every session before closing it.
 
 ### Upload buffer comparison
+
+In a separate buffer lifetime check, 128 input objects each held 65,535
+bytes. We kept all objects alive while reading 64 completed uploads and
+cancelling the rest. Before the cleanup change the inputs retained
+8,388,480 bytes of ring capacity in total. Afterwards they retained zero.
+The completed reads returned the original bytes and queued no further
+stream credit after END_STREAM. This measures buffer references held by
+the inputs. The timing of collection and changes in RSS depend on the
+runtime and operating system.
 
 The following are medians of five consecutive rounds per release build
 on macOS arm64, Crystal 1.22.3, four workers. Each build used one server
