@@ -160,10 +160,12 @@ at the high-water mark for that stream. At 100 fully buffered uploads,
 budget about 6.25 MiB per connection for the live rings, plus temporary
 allocations, handler, TLS and protocol overhead.
 
-The HTTP/2 connection reads encrypted bytes in 4 KiB buffers. After a
-read fills one, subsequent reads on that connection use 16 KiB buffers.
-This reduces allocation for short exchanges. The per-stream upload
-window and the TLS plaintext buffer are unchanged.
+Before the TLS handshake the adapter disables TCP read-ahead. HTTP/1.1
+gets its earlier read mode back after negotiation. HTTP/2 reads encrypted
+bytes directly into 4 KiB buffers. After a read fills one, subsequent
+reads on that connection use 16 KiB buffers. The TLS wrapper batches
+small HTTP/2 writes in at most 4 KiB. These settings leave the stream
+upload window and the TLS plaintext buffer unchanged.
 
 `Kemal.stop` stops accepting connections, interrupts pending TLS handshakes,
 closes idle HTTP/1.1 keep-alive sockets and sends GOAWAY on HTTP/2.
@@ -392,6 +394,19 @@ is reused. The drain summary reports the change in that counter from
 baseline through the last drain divided by the number of rounds as
 `meanAllocatedPerRoundKiB`. Each drain checks that all 3,007 streams per
 round closed.
+
+To check how long closed sessions remain reachable, run a separate
+profile with `TRACK_SESSIONS=1`. The fixture keeps weak references to
+the first 1,000 simultaneous HTTP/2 sessions. In the raw log,
+`firstBatchAlive` is null before that sample and counts references still
+present after each collection thereafter. Compare successive drains.
+These objects can outlive their sockets. GC timing varies, so this
+diagnostic has no pass threshold.
+
+```sh
+WORKERS=4 ROUNDS=4 SETTLE_SECONDS=10 TRACK_SESSIONS=1 RELEASE=1 \
+  script/local-server bench/mixed.cr node bench/mixed.mjs
+```
 
 The control routes belong only to the disposable benchmark server.
 Run these workloads separately on a development machine. They are

@@ -441,3 +441,39 @@ forced GC verified 94,256 responses including 2,558 binary uploads over
 1,534 connections. RSS samples ranged from 18,972 to 20,992 KiB. The
 process finished at 19,804 KiB and returned to nine descriptors including
 one listening socket.
+
+### TLS buffering and session lifetime
+
+A separate macOS diagnostic build counted blocks marked by the collector
+after the first collection at each drain. Across three rounds, the median
+count of 32,784-byte blocks fell from 2,431 to 1,203 when TCP read-ahead
+was disabled before the TLS handshake. Capping the HTTP/2 TLS write buffer
+at 4 KiB reduced the count to 26. Block sizes alone cannot identify the
+owner of each allocation.
+
+The release runs below used Crystal 1.22.3, four workers, adaptive socket
+reads and the same mixed workload. Session tracking was off. All values
+are in KiB. The macOS columns compare 40 rounds each on the same arm64
+host. The Ubuntu arm64 run covered 15 rounds with the new buffers.
+
+| Measurement | macOS `5aa42c0` | macOS `3a922ae` | Ubuntu `3a922ae` |
+| --- | ---: | ---: | ---: |
+| Mean GC allocation per round | 236,148 | 173,644 | 180,175 |
+| Median heap in use at 1,000 sessions | 221,100 | 142,944 | 139,464 |
+| Median RSS at 1,000 sessions | 481,496 | 398,720 | 340,552 |
+| Median heap in use immediately after drain | 97,922 | 22,806 | 20,488 |
+| Median RSS immediately after drain | 491,480 | 406,344 | 344,888 |
+| Highest sampled RSS | 496,864 | 413,440 | 353,268 |
+| Heap in use after 60 s idle and final GC | 59,048 | 14,616 | 15,024 |
+| RSS after 60 s idle and final GC | 363,376 | 280,368 | 293,624 |
+
+On macOS the median heap estimate after drain fell 77% and the highest
+sampled RSS fell 17%. The new runs closed 120,280 streams on macOS and
+45,105 on Ubuntu. Every drain left one listening socket and zero active
+connections, sessions, handshakes and handlers.
+
+In a separate four-round macOS run with `TRACK_SESSIONS=1`, 169 of the
+first 1,000 sessions still had live weak references after the first drain.
+That count reached zero by the second drain and stayed there. This shows
+delayed collection in the sample. It cannot rule out a slower leak or
+predict RSS without the benchmark's explicit collections.

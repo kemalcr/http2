@@ -1,4 +1,20 @@
 require "../src/kemal-http2"
+require "weak_ref"
+
+# Only the benchmark can inspect the listener's session set. Keep a bounded
+# sample from the first full round without keeping those sessions alive.
+class Kemal::HTTP2::Server
+  @first_batch : Array(WeakRef(Kemal::HTTP2::Session))?
+
+  def first_batch_alive : Int32?
+    @guard.synchronize do
+      if @first_batch.nil? && @sessions.size == 1000
+        @first_batch = @sessions.map { |session| WeakRef.new(session) }
+      end
+      @first_batch.try &.count { |ref| !ref.value.nil? }
+    end
+  end
+end
 
 {% if !flag?(:without_mt) && compare_versions(Crystal::VERSION, "1.21.0") >= 0 %}
   Fiber::ExecutionContext.default.resize(ENV.fetch("WORKERS", "1").to_i)
@@ -37,12 +53,14 @@ get "/check/:id" do |env|
   "ok-#{env.params.url["id"]}"
 end
 
+track_sessions = ENV["TRACK_SESSIONS"]? == "1"
 post "/collect" do |env|
-  server = Kemal.config.server.as(Kemal::HTTP2::Server).stats
+  listener = Kemal.config.server.as(Kemal::HTTP2::Server)
+  server = listener.stats
   GC.collect
   gc = GC.stats
   # Exclude this HTTP/1.1 control request.
-  {
+  snapshot = {
     connections:   server.active_connections - 1,
     sessions:      server.active_sessions,
     handshakes:    server.pending_handshakes,
@@ -54,7 +72,12 @@ post "/collect" do |env|
     heapFreeKiB:   gc.free_bytes // 1024,
     unmappedKiB:   gc.unmapped_bytes // 1024,
     allocatedKiB:  gc.total_bytes // 1024,
-  }.to_json
+  }
+  if track_sessions
+    snapshot.merge(firstBatchAlive: listener.first_batch_alive).to_json
+  else
+    snapshot.to_json
+  end
 end
 
 File.tempfile("kemal-mixed", ".bin") do |file|
