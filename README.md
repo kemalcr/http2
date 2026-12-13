@@ -248,7 +248,7 @@ To run one TLS scenario, set `H2_SCENARIO` to a name from
 [`spec/client.mjs`](spec/client.mjs), for example
 `H2_SCENARIO=admission crystal spec spec/server_spec.cr`. Each Node test
 uses a fresh HTTP/2 session on the shared listener. Shutdown runs last.
-Leave the variable unset for full validation.
+`script/check` always clears the filter and runs all scenarios.
 
 The default command checks dependencies, formatting, the example and
 integration specs. Crystal 1.21+ also runs with four workers. Use the current

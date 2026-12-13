@@ -2,6 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+# A filter left in the shell must never narrow the full integration suite.
+unset H2_SCENARIO
+
 compiler=${CRYSTAL:-crystal}
 "$compiler" --version
 # Crystal spec uses a fixed temporary executable inside the cache.
