@@ -24,9 +24,9 @@ private def wait_for_listener(&)
   end
 end
 
-private def with_listener(handshake_timeout = 10.seconds, *, tls = true, fallback_timeout = nil, &)
-  server = Kemal::HTTP2::Server.new(ListenerHandler.new, max_connections: 1,
-    handshake_timeout: handshake_timeout, fallback_timeout: fallback_timeout)
+private def with_listener(handshake_timeout = 10.seconds, *, tls = true, **options, &)
+  server = Kemal::HTTP2::Server.new(ListenerHandler.new, **options,
+    max_connections: 1, handshake_timeout: handshake_timeout)
   address = if tls
               server.bind_tls("127.0.0.1", 0, OpenSSL::SSL::Context::Server.new)
             else
@@ -53,6 +53,34 @@ private def with_listener(handshake_timeout = 10.seconds, *, tls = true, fallbac
 end
 
 describe Kemal::HTTP2::Server do
+  it "bounds connections, handlers and fallback I/O by default" do
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new)
+    server.max_connections.should eq(256)
+    server.max_handlers.should eq(128)
+    server.fallback_timeout.should eq(60.seconds)
+    128.times { server.reserve_handler.should be_true }
+    server.reserve_handler.should be_false
+    server.active_handlers.should eq(128)
+    server.release_handler
+    server.reserve_handler.should be_true
+    128.times { server.release_handler }
+    server.active_handlers.should eq(0)
+  end
+
+  it "allows individual limits to be disabled explicitly" do
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new, max_handlers: nil)
+    server.max_handlers.should be_nil
+    server.max_connections.should eq(256)
+    server.fallback_timeout.should eq(60.seconds)
+    129.times { server.reserve_handler.should be_true }
+    129.times { server.release_handler }
+
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new, max_connections: nil, fallback_timeout: nil)
+    server.max_connections.should be_nil
+    server.fallback_timeout.should be_nil
+    server.max_handlers.should eq(128)
+  end
+
   it "validates connection and stream limits" do
     expect_raises(ArgumentError) { Kemal::HTTP2::Server.new(ListenerHandler.new, max_connections: 0) }
     expect_raises(ArgumentError) { Kemal::HTTP2::Server.new(ListenerHandler.new, max_handlers: 0) }

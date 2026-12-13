@@ -21,5 +21,6 @@ end
 tls = OpenSSL::SSL::Context::Server.new
 tls.certificate_chain = ENV["TLS_CERT"]
 tls.private_key = ENV["TLS_KEY"]
-Kemal::HTTP2.enable(tls)
+# Leave room for the 512-request trials and both protocols' connection pools.
+Kemal::HTTP2.enable(tls, max_connections: 1024, max_handlers: 1024)
 Kemal.run

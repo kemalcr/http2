@@ -36,8 +36,8 @@ module Kemal::HTTP2
     # Build middleware only after all listener options have been validated.
     def initialize(@max_streams = 100,
                    @idle_timeout = 60.seconds, @stream_timeout = 120.seconds,
-                   @handshake_timeout = 10.seconds, @max_connections = nil,
-                   @max_handlers = nil, @fallback_timeout = nil, &)
+                   @handshake_timeout = 10.seconds, @max_connections = 256,
+                   @max_handlers = 128, @fallback_timeout = 60.seconds, &)
       if (limit = @max_connections) && limit <= 0
         raise ArgumentError.new("max_connections must be positive")
       end

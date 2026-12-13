@@ -290,6 +290,9 @@ describe Kemal::HTTP2 do
         Kemal.config.add_handler(late)
         server = Kemal::HTTP2.enable(tls, max_streams: 16, max_handlers: 17,
           idle_timeout: 1.second, stream_timeout: 2.seconds, fallback_timeout: 1.second)
+        server.max_connections.should eq(256)
+        server.max_handlers.should eq(17)
+        server.fallback_timeout.should eq(1.second)
         Kemal.config.handlers.count(late).should eq(1)
         server.max_headers_size = 1024
         address = server.bind_tls("127.0.0.1", 0, tls)
