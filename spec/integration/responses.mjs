@@ -33,5 +33,21 @@ export default async function responses({ session, h2 }) {
     assert.equal(reply.headers["content-length"], mode === "fixed" ? "6" : undefined);
     assert.equal(reply.data, "abcdef");
   }
+
+  // An exception before the first flush replaces the pending gzip body.
+  const errorPage = await h2("/error");
+  assert.equal(errorPage.status, 500);
+  assert.ok(errorPage.data.length > 0);
+  const replaced = await h2("/buffered-error");
+  assert.equal(replaced.status, 500);
+  assert.equal(replaced.headers["x-request-id"], "kept");
+  assert.equal(replaced.headers["content-encoding"], undefined);
+  assert.equal(replaced.data, errorPage.data);
+  const head = await h2("/buffered-error", "HEAD");
+  assert.equal(head.status, 500);
+  assert.equal(head.data, "");
+  assert.equal(head.headers["content-encoding"], undefined);
+  assert.equal(head.headers["content-length"], String(Buffer.byteLength(errorPage.data)));
   assert.equal((await h2("/")).data, "HTTP/2.0");
+  console.log("Buffered error replacement and connection reuse passed");
 }

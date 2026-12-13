@@ -2,6 +2,27 @@ require "spec"
 require "../src/kemal-http2"
 
 describe Kemal::HTTP2::Response do
+  it "preserves the encoding of an output wrapper when replacing a response" do
+    events = Channel(Kemal::HTTP2::Event).new(1)
+    response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
+    response.output = IO::Memory.new
+    response.headers["Content-Encoding"] = "gzip"
+    response.content_length = 128
+    response.discard_unsent_body.should be_true
+    response.headers["Content-Length"]?.should be_nil
+    response.headers["Content-Encoding"].should eq("gzip")
+  end
+
+  it "keeps the committed length when buffered output can no longer be discarded" do
+    events = Channel(Kemal::HTTP2::Event).new(2)
+    response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
+    response.content_length = 6
+    response.flush
+    response.discard_unsent_body.should be_false
+    response.headers["Content-Length"].should eq("6")
+    expect_raises(IO::Error, "Incomplete response") { response.close }
+  end
+
   it "checks for missing bytes even if middleware deletes the committed length" do
     events = Channel(Kemal::HTTP2::Event).new(2)
     stream = Kemal::HTTP2::Stream.new(1, events)

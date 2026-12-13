@@ -120,6 +120,14 @@ get "/error" do |env|
   raise "expected test exception"
 end
 
+get "/buffered-error" do |env|
+  env.response.headers["X-Request-Id"] = "kept"
+  env.response.headers["Content-Encoding"] = "gzip"
+  env.response.content_length = 128
+  env.response.write(Bytes[0x1f, 0x8b, 0x08])
+  raise "error before flush"
+end
+
 get "/headers" do |env|
   env.response.headers["Connection"] = "X-Local, keep-alive"
   env.response.headers["X-Local"] = "drop"

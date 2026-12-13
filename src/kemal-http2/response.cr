@@ -22,6 +22,19 @@ module Kemal::HTTP2
       body_output.flush_headers unless @head || closed?
     end
 
+    # Kemal replaces buffered output when rendering an error page. Its
+    # length must come from the replacement, including for HEAD requests.
+    def discard_unsent_body : Bool
+      return false unless super
+      headers.delete("Content-Length")
+      # Drop the old coding unless an installed output wrapper can still
+      # encode the replacement as it is written.
+      if output.is_a?(Body) || output.is_a?(Kemal::HeadRequestHandler::NullIO)
+        headers.delete("Content-Encoding")
+      end
+      true
+    end
+
     def upgrade(&block : IO ->) : Nil
       raise IO::Error.new("HTTP/2 does not support HTTP/1 upgrades")
     end
