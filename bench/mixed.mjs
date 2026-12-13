@@ -45,13 +45,14 @@ async function snapshot(phase, count, handlers) {
     await sleep(100);
   }
   assert.equal(stats.connections, count);
+  assert.equal(stats.forcedGC, process.env.FORCE_GC !== "0");
   assert.equal(stats.sessions, count);
   assert.equal(stats.handshakes, 0);
   assert.equal(stats.handlers, handlers);
   assert.equal(stats.admitted, handlers);
   // Let the one-shot HTTP/1.1 control socket close before checking FDs.
   await sleep(100);
-  const processStats = sampleProcess(false);
+  const processStats = await sampleProcess(false);
   report(phase, { ...stats, ...processStats });
   assert.equal(processStats.sockets, count + 1);
   if (count === 0) {
@@ -174,7 +175,7 @@ for (let i = 0; i < rounds; i++) {
 for (let remaining = settleSeconds; remaining > 0; remaining -= 10) {
   deadline.refresh();
   await sleep(Math.min(10, remaining) * 1000);
-  const stats = sampleProcess(false);
+  const stats = await sampleProcess(false);
   report("idle", stats);
   assert.equal(stats.sockets, 1);
   assert.equal(stats.descriptors - stats.semaphores, baseline);

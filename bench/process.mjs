@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { readFileSync, readdirSync, readlinkSync } from "node:fs";
+import { promisify } from "node:util";
 
+const run = promisify(execFile);
 const pid = process.env.SERVER_PID;
 assert.match(pid, /^\d+$/);
 
-export function sampleProcess(running) {
+export async function sampleProcess(running) {
   let rssKiB, descriptors, sockets, semaphores = 0;
   if (process.platform === "linux") {
     const status = readFileSync(`/proc/${pid}/status`, "utf8");
@@ -22,8 +24,12 @@ export function sampleProcess(running) {
       }
     }).length;
   } else {
-    rssKiB = Number(execFileSync("ps", ["-p", pid, "-o", "rss="], { encoding: "utf8" }));
-    const out = execFileSync("lsof", ["-nP", "-a", "-p", pid, "-FftP"], { encoding: "utf8" });
+    // Keep the load generator reading responses while the tools run.
+    const [{ stdout: rss }, { stdout: out }] = await Promise.all([
+      run("ps", ["-p", pid, "-o", "rss="]),
+      run("lsof", ["-nP", "-a", "-p", pid, "-FftP"]),
+    ]);
+    rssKiB = Number(rss);
     const files = out.split(/\n(?=f)/).filter(entry => /^f\d+/.test(entry));
     descriptors = files.length;
     sockets = files.filter(entry => /^PTCP$/m.test(entry)).length;

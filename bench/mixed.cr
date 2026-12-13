@@ -54,13 +54,15 @@ get "/check/:id" do |env|
 end
 
 track_sessions = ENV["TRACK_SESSIONS"]? == "1"
+force_gc = ENV["FORCE_GC"]? != "0"
 post "/collect" do |env|
   listener = Kemal.config.server.as(Kemal::HTTP2::Server)
   server = listener.stats
-  GC.collect
+  GC.collect if force_gc
   gc = GC.stats
   # Exclude this HTTP/1.1 control request.
   snapshot = {
+    forcedGC:      force_gc,
     connections:   server.active_connections - 1,
     sessions:      server.active_sessions,
     handshakes:    server.pending_handshakes,

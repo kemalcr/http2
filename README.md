@@ -345,8 +345,9 @@ protocol differences, including HPACK.
 script/local-server bench/server.cr node bench/headers.mjs
 ```
 
-For a sustained run, set the duration in seconds. The client keeps two
-sessions open while rotating a third. It compares every response including
+For a sustained run, set the duration in seconds. The client keeps
+`H2_SESSIONS` sessions open (default two) while rotating one additional
+connection. It compares every response including
 binary uploads and samples the server's resident memory and descriptors
 every ten seconds. Linux uses procfs. macOS requires `ps` and `lsof`.
 The final socket and file descriptor counts must return to the warmed
@@ -354,9 +355,20 @@ baseline. macOS reports worker semaphores separately, since they can
 be initialized lazily. Inspect the RSS trend for the chosen workload.
 
 ```sh
-WORKERS=4 DURATION=300 RELEASE=1 \
+WORKERS=4 H2_SESSIONS=8 DURATION=300 RELEASE=1 \
   script/local-server bench/server.cr node bench/soak.mjs
 ```
+
+The soak server leaves GC to the runtime. Each persistent session sends
+eight streams at a time and pauses 10 ms between batches. The rotating
+client reconnects 100 ms after completing one batch. Each `interval`
+reports counts and approximate p50, p95 and p99 in milliseconds since
+the previous sample. The final `total` covers the entire run after warmup.
+Separate histograms measure connection setup through TLS and the time
+from opening a GET or upload stream through reading the full response.
+The GET includes the simulated delay (2 ms by default). Uploads echo
+131,073 bytes. The client waits for responses before sending more work,
+so request rate can drop when latency rises.
 
 For the mixed workload, allow at least 1,024 open files per process
 and enough free loopback ports for 1,000 concurrent TLS connections.
@@ -364,7 +376,7 @@ The test opens sessions in batches of 20, checks each session with SSE,
 an unfinished POST and a GET, and pauses an 8 MiB file at 100, 500 and
 1,000 sessions. A sibling request must complete before the client resumes
 the download and verifies its SHA-256. A separate HTTP/1.1 control request
-forces collection and reports server counters. Every round must return
+reports server counters and forces collection by default. Every round must return
 to zero sessions and handlers and the initial descriptor count excluding
 worker semaphores. Rounds are six seconds apart to allow port reuse.
 
@@ -376,7 +388,11 @@ WORKERS=4 ROUNDS=3 RELEASE=1 \
 For a longer memory profile, save the JSON lines and compare samples at
 the same connection count. `SETTLE_SECONDS` adds a quiet period after the
 last drain. The client samples RSS and descriptors every ten seconds
-without sending requests, then takes a final snapshot after collection.
+without sending requests, then takes a final snapshot. Set `FORCE_GC=0`
+to skip explicit collection at every snapshot, including the last one.
+This leaves automatic GC enabled. In this mode the heap estimate can
+include unreachable objects awaiting collection. Check `forcedGC` in
+the summary before comparing runs.
 
 ```sh
 mkdir -p .crystal
