@@ -16,6 +16,12 @@ dependencies, compiler requirements and listener unchanged.
   installed in the runtime image for dynamically linked builds
 - Shards and pkg-config. Local tests also use Node.js 22+ and the OpenSSL CLI.
 
+For parallel deployments, use a maintained Crystal release that includes
+the [1.22.1 fix for concurrent select timeouts](https://github.com/crystal-lang/crystal/pull/17640).
+We tested 1.22.3 with four workers. See the
+[scheduler comparison](docs/local-validation.md#parallel-scheduler-compatibility)
+for the limits of the amd64 checks.
+
 ```sh
 # macOS
 brew install libnghttp2 pkg-config openssl@3

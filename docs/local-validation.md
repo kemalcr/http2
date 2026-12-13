@@ -28,6 +28,26 @@ as an additional client. Use Node 22+ for the normal development checks.
 - The Go 1.27.5 standard client negotiated TLS 1.2 and 1.3 in separate
   runs. Each reused one HTTP/2 connection for three binary uploads.
 
+## Parallel scheduler compatibility
+
+An earlier four-worker run with Crystal 1.21.0 on Ubuntu amd64 under
+Rosetta stopped in the polling scheduler with `Event#wake_at cannot be nil`.
+The session loop and the SSE benchmark both use timed channel selects.
+Crystal [1.22.1](https://github.com/crystal-lang/crystal/blob/master/doc/changelogs/v1.22.md)
+fixed a [race when reusing select timers](https://github.com/crystal-lang/crystal/pull/17640).
+The crash log alone cannot establish that this was the same race.
+
+To compare runtimes, we compiled the same adapter at `889a524` with
+Crystal 1.21.0 and 1.22.3 in release mode. Both binaries ran in turn
+in the same Ubuntu 26.04 amd64 VM under Rosetta, with four workers,
+Node 22.22.1, OpenSSL 3.5.5 and libnghttp2 1.68.0. Each completed five
+rounds of the mixed workload, closed 15,035 streams and returned to
+one listener and 20 descriptors. Neither reproduced the crash.
+
+For a parallel deployment, repeat the [mixed workload](../README.md#local-benchmarks)
+on the target CPU with the intended runtime. The checks here do not
+cover native Linux amd64. A passing rerun cannot exclude a rare race.
+
 ## Kemal compatibility with the adapter loaded
 
 `script/check-kemal` runs the complete Kemal 1.15.0 suite from a copy
