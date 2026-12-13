@@ -248,6 +248,27 @@ for part of the macOS run. Use these results for correctness and resource
 observations only. The 1,000-connection workload below ran separately
 from the three-client workload in its own server process.
 
+### Linux small write latency
+
+On Ubuntu 26.04.1 arm64 we saw GETs with a 2 ms route delay repeatedly
+take about 47 ms. A diagnostic release build toggled only `TCP_NODELAY`
+on the server's HTTP/2 sockets. Four consecutive 12-second runs used the
+same VM, two workers, eight persistent sessions and one rotating client.
+GET p50 was 47.65, 4.68, 4.74 and 47.52 ms with the option off, on, on
+and off. This is consistent with small writes waiting for delayed ACKs.
+
+We also checked the traffic cost in isolated runs with 6,400 requests,
+eight sessions and no rotating client. Each session completed 100 batches
+of eight requests. In the mixed case, 80 requests echoed 131,073 bytes.
+VM counters include both ends of loopback, warmup and connection setup.
+Each value is the mean of two trials. These are kernel counters and do
+not predict physical packet counts on a different network.
+
+| Workload | TCP segments off / on | IP bytes off / on |
+| --- | ---: | ---: |
+| GET only | 4,207 / 14,892 | 974,609 / 1,530,057 |
+| GET and binary echo | 5,780 / 17,581 | 22,906,904 / 23,521,524 |
+
 ## Concurrent connections and mixed traffic
 
 The mixed benchmark opens 1,000 real TLS connections in batches of 20.

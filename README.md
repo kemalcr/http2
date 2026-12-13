@@ -167,6 +167,12 @@ reads on that connection use 16 KiB buffers. The TLS wrapper batches
 small HTTP/2 writes in at most 4 KiB. These settings leave the stream
 upload window and the TLS plaintext buffer unchanged.
 
+On Linux, the adapter enables `TCP_NODELAY` after negotiating HTTP/2
+over TCP. This reduces delays between small writes on different streams
+and can increase the number of TCP segments. HTTP/1.1 keeps the original
+socket setting. See the [local measurements](docs/local-validation.md#linux-small-write-latency)
+for the latency and traffic tradeoff.
+
 `Kemal.stop` stops accepting connections, interrupts pending TLS handshakes,
 closes idle HTTP/1.1 keep-alive sockets and sends GOAWAY on HTTP/2.
 Active HTTP/1.1 responses, upgrades and accepted HTTP/2 streams share

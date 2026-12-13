@@ -66,6 +66,13 @@ module Kemal::HTTP2
 
     def initialize(@socket : OpenSSL::SSL::Socket::Server)
       @raw = Transport.underlying(@socket)
+      {% if flag?(:linux) %}
+        # Avoid waiting for a delayed ACK between small writes on
+        # sibling streams. Keep batching frames in the TLS wrapper.
+        if tcp = @raw.as?(TCPSocket)
+          tcp.tcp_nodelay = true
+        end
+      {% end %}
       # Only writes use the TLS wrapper after the BIO switch. Batch small
       # frames and let large frames bypass the wrapper's output buffer.
       @socket.buffer_size = 4096 if @socket.buffer_size > 4096

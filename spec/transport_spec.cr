@@ -25,15 +25,18 @@ private def check_buffers(server, cert, protocol, buffered)
       # Crystal 1.12 changes the raw socket's mode in the TLS constructor.
       # Exercise both possible settings at the point the adapter takes over.
       raw.read_buffering = buffered
+      raw.tcp_nodelay = false
       original = socket.buffer_size
       Kemal::HTTP2::Transport.accept(socket, raw)
       begin
         socket.alpn_protocol.should eq(protocol)
         if protocol == "h2"
           Kemal::HTTP2::Transport.new(socket)
+          raw.tcp_nodelay?.should eq({{ flag?(:linux) }})
           raw.read_buffering?.should be_false
           socket.buffer_size.should eq(4096)
         else
+          raw.tcp_nodelay?.should be_false
           raw.read_buffering?.should eq(buffered)
           socket.buffer_size.should eq(original)
         end
@@ -50,7 +53,7 @@ private def check_buffers(server, cert, protocol, buffered)
 end
 
 describe Kemal::HTTP2::Transport do
-  it "uses direct HTTP/2 reads and preserves fallback buffering with and without ALPN" do
+  it "tunes TCP only for HTTP/2 and preserves fallback settings with and without ALPN" do
     File.tempfile("kemal-cert") do |cert|
       File.tempfile("kemal-key") do |key|
         args = ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
