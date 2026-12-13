@@ -8,6 +8,14 @@ export default async function assets({ session, h2, withoutZlib }) {
   assert.equal(range.status, 206);
   assert.equal(range.headers["content-range"], "bytes 101-70104/131072");
   assert.equal(range.data, asset.slice(101, 70105));
+  const errorPage = await h2("/error");
+  for (const fields of [{}, { range: "bytes=1-4" }]) {
+    const failed = await h2("/failed-download", "GET", undefined, undefined, fields);
+    assert.equal(failed.status, 500);
+    assert.equal(failed.headers["content-disposition"], undefined);
+    assert.equal(failed.headers["content-range"], undefined);
+    assert.equal(failed.data, errorPage.data);
+  }
   const unsatisfied = await h2("/asset", "GET", undefined, undefined, { range: "bytes=150000-" });
   assert.equal(unsatisfied.status, 416);
   assert.equal(unsatisfied.headers["content-range"], "bytes */131072");

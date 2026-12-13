@@ -27,6 +27,10 @@ module Kemal::HTTP2
     def discard_unsent_body : Bool
       return false unless super
       headers.delete("Content-Length")
+      # A failed download must not turn the error page into an attachment.
+      # Keep the unsatisfied range metadata on a 416 response.
+      headers.delete("Content-Disposition")
+      headers.delete("Content-Range") if status_code == 206
       # Drop the old coding unless an installed output wrapper can still
       # encode the replacement as it is written.
       if output.is_a?(Body) || output.is_a?(Kemal::HeadRequestHandler::NullIO)
