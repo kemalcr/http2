@@ -159,24 +159,27 @@ module Kemal::HTTP2
       spawn serve(io, raw)
     end
 
+    private def capped_timeout(current, limit)
+      Math.min(current || limit, limit)
+    end
+
     private def serve(io, raw)
       io.sync = false if io.is_a?(IO::Buffered)
       if io.is_a?(OpenSSL::SSL::Socket::Server)
         previous = io.read_timeout
         previous_write = io.write_timeout
-        io.read_timeout = @handshake_timeout
-        io.write_timeout = @handshake_timeout
+        io.read_timeout = capped_timeout(previous, @handshake_timeout)
+        io.write_timeout = capped_timeout(previous_write, @handshake_timeout)
         begin
           Transport.accept(io, raw)
         rescue ex : IO::Error | OpenSSL::SSL::Error
           @guard.synchronize { @handshake_failures += 1 unless @stopping }
           raise ex
         end
-        io.write_timeout = previous_write
         io.read_timeout = previous
         if io.alpn_protocol == "h2"
           raise IO::Error.new("HTTP/2 requires TLS 1.2+") if io.tls_version.in?("TLSv1", "TLSv1.1")
-          io.write_timeout = @stream_timeout
+          io.write_timeout = capped_timeout(previous_write, @stream_timeout)
           session = Session.new(self, io)
           @guard.synchronize do
             return if @stopping
@@ -186,14 +189,15 @@ module Kemal::HTTP2
           session.run
           return
         end
+        io.write_timeout = previous_write
       end
 
       # Keep stricter listener timeouts. These apply to blocking socket I/O
       # between requests, during processing and after HTTP/1.1 upgrades.
       if duration = @fallback_timeout
         if io.is_a?(Socket) || io.is_a?(OpenSSL::SSL::Socket::Server)
-          io.read_timeout = Math.min(io.read_timeout || duration, duration)
-          io.write_timeout = Math.min(io.write_timeout || duration, duration)
+          io.read_timeout = capped_timeout(io.read_timeout, duration)
+          io.write_timeout = capped_timeout(io.write_timeout, duration)
         end
       end
       @guard.synchronize do

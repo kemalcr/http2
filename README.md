@@ -162,7 +162,7 @@ adjust the header list and request path limits. Monitor `active_connections`
 for admitted sockets, `pending_handshakes` for sockets still negotiating TLS
 and `active_sessions` for established HTTP/2 sessions. `active_handlers`
 counts admitted work across both protocols. Each is a snapshot taken when
-called. `fallback_timeout` preserves shorter socket timeouts. Socket
+called. TLS negotiation and both protocols preserve shorter socket timeouts. Socket
 timeouts apply to individual blocking operations. Use application deadlines
 for total request duration and work independent of network I/O.
 
