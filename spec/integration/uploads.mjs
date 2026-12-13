@@ -1,6 +1,18 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 
+async function checkCopy(session, size, seed) {
+  const payload = Buffer.alloc(size);
+  for (let n = 0; n < size; n++) payload[n] = (n + seed) & 255;
+  const copy = session.request({ ":method": "POST", ":path": "/copy", "content-length": size });
+  copy.end(payload);
+  const [response] = await once(copy, "response");
+  assert.equal(response[":status"], 200);
+  const received = [];
+  for await (const chunk of copy) received.push(chunk);
+  assert.deepEqual(Buffer.concat(received), payload);
+}
+
 export default async function uploads({ session, h2 }) {
   // Do not send the first DATA until the server gives permission.
   const waiting = session.request({ ":method": "POST", ":path": "/echo", expect: "100-continue" });
@@ -15,6 +27,12 @@ export default async function uploads({ session, h2 }) {
   const unsupported = await h2("/echo", "POST", "", undefined, { expect: "custom-expectation" });
   assert.equal(unsupported.status, 417);
   console.log("100 Continue and final response handling passed");
+
+  // Cross both socket read sizes and return to a small request on the same
+  // connection. TLS records and DATA frames can split at different offsets.
+  for (const size of [4095, 4096, 4097, 16383, 16384, 16385, 37]) {
+    await checkCopy(session, size, size);
+  }
 
   const upload = "0123456789abcdef".repeat(32768);
   assert.equal((await h2("/echo", "POST", upload)).data, upload);
@@ -35,16 +53,6 @@ export default async function uploads({ session, h2 }) {
 
   // Multiple bidirectional transfers share one connection and exceed both
   // the stream and connection windows. Each has a distinct binary payload.
-  await Promise.all(Array.from({ length: 8 }, async (_, i) => {
-    const payload = Buffer.alloc(131073 + i);
-    for (let n = 0; n < payload.length; n++) payload[n] = (n + i) & 255;
-    const copy = session.request({ ":method": "POST", ":path": "/copy", "content-length": payload.length });
-    copy.end(payload);
-    const [response] = await once(copy, "response");
-    assert.equal(response[":status"], 200);
-    const received = [];
-    for await (const chunk of copy) received.push(chunk);
-    assert.deepEqual(Buffer.concat(received), payload);
-  }));
+  await Promise.all(Array.from({ length: 8 }, (_, i) => checkCopy(session, 131073 + i, i)));
   console.log("Early response and concurrent binary transfers passed");
 }

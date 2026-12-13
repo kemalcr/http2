@@ -67,11 +67,15 @@ module Kemal::HTTP2
 
     private def read_socket
       raw = @transport.raw
+      # Each queued slice retains its backing buffer. Keep short exchanges
+      # small and switch to full-sized reads once this connection fills one.
+      capacity = 4096
       loop do
-        buffer = Bytes.new(16_384)
+        buffer = Bytes.new(capacity)
         n = raw.read(buffer)
         break if n == 0
         @events.send(buffer[0, n])
+        capacity = 16_384 if n == capacity
       end
     rescue IO::Error | Channel::ClosedError
     ensure
