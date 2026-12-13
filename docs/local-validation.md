@@ -269,6 +269,45 @@ not predict physical packet counts on a different network.
 | GET only | 4,207 / 14,892 | 974,609 / 1,530,057 |
 | GET and binary echo | 5,780 / 17,581 | 22,906,904 / 23,521,524 |
 
+Two 300-second release runs used the same request mix as the 12-second
+test, with automatic GC and Crystal 1.22.3. Each Ubuntu VM had two CPUs
+and 2 GiB of memory shared by the server and Node 22.22.1 client. Both
+checked every status and body. Request times include reading the full
+response. Connection setup was measured separately.
+
+| Measurement | Default TCP | HTTP/2 with `TCP_NODELAY` |
+| --- | ---: | ---: |
+| Verified requests | 340,016 | 1,234,648 |
+| Binary uploads | 5,641 | 17,867 |
+| Connections opened | 1,550 | 2,708 |
+| GET p50 / p95 / p99 (ms) | 47.14 / 52.16 / 55.62 | 4.48 / 8.03 / 11.25 |
+| Binary echo p99 (ms) | 95.55 | 14.55 |
+| Connection setup p99 (ms) | 14.17 | 13.20 |
+| Sampled server RSS under load (KiB) | 21,384–23,184 | 22,164–24,160 |
+| Server RSS after drain (KiB) | 22,468 | 24,268 |
+
+Both returned to one listener and nine descriptors. The first and last
+five RSS samples with `TCP_NODELAY` had medians of 23,448 and 22,956 KiB.
+Clients wait for each batch to finish and pause before submitting more
+requests. The higher count reflects shorter waits for this workload.
+These runs overlapped other local checks and cannot establish peak
+throughput or predict latency over a remote network.
+
+The adapter keeps the existing TCP setting on macOS. A 300-second
+macOS arm64 run with four workers and the default setting had GET p50
+of 3.74 ms, p99 of 13.67 ms and RSS of 33,792 KiB after drain. An
+experimental build enabling the option on macOS showed rising RSS
+after about 70 seconds, reaching 637,088 KiB after drain with GET p99
+of 49.73 ms. Both returned to one listener. A pair of 180-second
+diagnostic reruns sampling heap and fiber counts did not reproduce the
+growth. RSS after drain was 25,872 KiB with the default setting and
+20,896 KiB with the option enabled. The cause remains unresolved.
+
+After restricting the change to Linux, a final 30-second Ubuntu run
+verified 119,848 responses with GET p50 of 4.82 ms and p99 of 12.15 ms.
+The transport spec checks the TCP setting after HTTP/2 negotiation
+and after fallback to HTTP/1.1 with and without ALPN.
+
 ## Concurrent connections and mixed traffic
 
 The mixed benchmark opens 1,000 real TLS connections in batches of 20.
@@ -498,3 +537,26 @@ first 1,000 sessions still had live weak references after the first drain.
 That count reached zero by the second drain and stayed there. This shows
 delayed collection in the sample. It cannot rule out a slower leak or
 predict RSS without the benchmark's explicit collections.
+
+### Mixed traffic with automatic GC
+
+With `FORCE_GC=0`, the macOS arm64 release build ran 40 rounds with four
+workers, 1,000 simultaneous TLS connections per round and 60 seconds of
+idle time. The listener closed 120,280 streams. Every drain returned to
+one listening socket, eight descriptors excluding worker semaphores and
+zero active connections, sessions, handshakes and handlers.
+
+| Measurement (KiB) | Explicit GC at snapshots | Automatic GC only |
+| --- | ---: | ---: |
+| Median RSS at 1,000 sessions | 398,720 | 443,376 |
+| Median RSS immediately after drain | 406,344 | 459,624 |
+| Highest sampled RSS | 413,440 | 488,688 |
+| Median heap estimate after drain | 22,806 | 90,906 |
+
+Without forced collection, median RSS after drain rose from 417,616 KiB
+in the first five rounds to 482,816 KiB in the last five. RSS fell to
+67,376 KiB by the final snapshot. The heap estimate includes garbage
+awaiting collection, and macOS can reclaim resident pages independently
+of the collector. Use the higher load samples when sizing a server.
+The automatic run overlapped other local tests. These samples cannot
+establish a memory ceiling or rule out long-term growth.

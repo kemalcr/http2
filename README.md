@@ -421,7 +421,7 @@ To check how long closed sessions remain reachable, run a separate
 profile with `TRACK_SESSIONS=1`. The fixture keeps weak references to
 the first 1,000 simultaneous HTTP/2 sessions. In the raw log,
 `firstBatchAlive` is null before that sample and counts references still
-present after each collection thereafter. Compare successive drains.
+present at each subsequent snapshot. Compare successive drains.
 These objects can outlive their sockets. GC timing varies, so this
 diagnostic has no pass threshold.
 
