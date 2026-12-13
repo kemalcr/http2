@@ -53,8 +53,22 @@ module Kemal::HTTP2
       {% end %}
     end
 
+    # OpenSSL reads directly from the TCP socket during the handshake.
+    # Avoid allocating a second input buffer before ALPN selects a protocol.
+    # The HTTP/2 reader supplies its own buffers. Restore the original mode
+    # for the standard HTTP/1.1 processor, including clients without ALPN.
+    def self.accept(socket : OpenSSL::SSL::Socket::Server, raw : IO?) : Nil
+      buffered = raw if raw.is_a?(Socket) && raw.read_buffering?
+      buffered.read_buffering = false if buffered
+      socket.accept
+      buffered.read_buffering = true if buffered && socket.alpn_protocol != "h2"
+    end
+
     def initialize(@socket : OpenSSL::SSL::Socket::Server)
       @raw = Transport.underlying(@socket)
+      # Only writes use the TLS wrapper after the BIO switch. Batch small
+      # frames and let large frames bypass the wrapper's output buffer.
+      @socket.buffer_size = 4096 if @socket.buffer_size > 4096
       @input = LibCrypto.BIO_new(LibKemalTLS.memory)
       raise IO::Error.new("Failed to create TLS input buffer") if @input.null?
       LibKemalTLS.set_input(@socket.@ssl, @input)

@@ -167,7 +167,7 @@ module Kemal::HTTP2
         io.read_timeout = @handshake_timeout
         io.write_timeout = @handshake_timeout
         begin
-          io.accept
+          Transport.accept(io, raw)
         rescue ex : IO::Error | OpenSSL::SSL::Error
           @guard.synchronize { @handshake_failures += 1 unless @stopping }
           raise ex
