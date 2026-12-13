@@ -375,3 +375,69 @@ the runner during that run caused a shell parse warning at teardown.
 The server and temporary files were gone after exit. A separate run with
 the final runner completed three rounds, 9,021 streams, a ten-second idle
 interval and normal teardown without the shell warning.
+
+### Socket read allocation
+
+At `7d37c9e`, each encrypted socket read starts with a fresh 4 KiB
+buffer until a read fills it. Subsequent reads on that connection use
+16 KiB. The previous version allocated 16 KiB even when the connection
+only exchanged small messages. Each slice sent to the session fiber
+retains its buffer until the fiber consumes it.
+
+The adapter passed 19 specs and all 147 strict h2spec cases on the six
+compiler and host pairs in the compatibility table and on Ubuntu 26.04
+amd64 under Rosetta with Crystal 1.22.3. The client echoed binary requests
+of 4,095–4,097 and 16,383–16,385 bytes followed by 37 bytes on the same
+connection. The Go TLS checks passed on macOS. Running `script/check`
+with `H2_SCENARIO=routing` ran all 13 scenarios, and calling the Crystal
+spec directly with that filter ran just one.
+
+Both amd64 environments under Rosetta completed five mixed rounds per
+build with the new buffers. Each closed 15,035 streams. On Ubuntu 26.04
+with Crystal 1.22.3, mean allocation per round fell from 331,809 KiB to
+240,156 KiB compared with the [earlier run](#parallel-scheduler-compatibility).
+
+For upload throughput, we compared `889a524` with `7d37c9e` on macOS
+arm64 with Crystal 1.22.3 in release mode. Four workers served 32
+concurrent binary echoes across four TLS connections. We ran the fixed
+build, the new build twice, then the fixed build again. Each launch used
+three trials. The client verified every byte. These are medians across
+six trials per build. Other local checks ran concurrently and the
+throughput ranges overlapped at all three sizes.
+
+| Bytes per request | Requests per trial | Fixed req/s | New req/s | Fixed p95 ms | New p95 ms |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 128 | 16,384 | 48,114 | 49,090 | 0.955 | 1.015 |
+| 16,384 | 8,192 | 21,794 | 21,269 | 2.040 | 2.125 |
+| 131,073 | 2,048 | 3,838 | 3,888 | 9.980 | 9.555 |
+
+The new macOS mixed run closed 120,280 streams in 40 rounds over 304 s,
+then idled for 60 s. Each drain returned to zero sessions, connections,
+handshakes and handlers, with one listening socket and eight descriptors
+excluding worker semaphores. Compare the [earlier 40 rounds](#memory-after-the-last-request)
+on the same host with the same workload. Values are in KiB. The means
+exclude warmup and the final idle collection. Medians use all 40 rounds.
+
+| Measurement | Fixed 16 KiB | Start at 4 KiB |
+| --- | ---: | ---: |
+| Mean GC allocation per round | 323,286 | 236,148 |
+| Median heap in use at 1,000 sessions | 230,914 | 221,100 |
+| Median RSS at 1,000 sessions | 483,224 | 481,496 |
+| Median heap in use immediately after drain | 69,812 | 97,922 |
+| Median RSS immediately after drain | 496,832 | 491,480 |
+| Highest sampled RSS | 509,264 | 496,864 |
+| Heap in use after 60 s idle and final GC | 25,508 | 59,048 |
+| RSS after 60 s idle and final GC | 359,648 | 363,376 |
+
+Mean allocation fell 27%. Median RSS at 1,000 sessions changed by less
+than 1%. Estimated heap usage immediately after drain rose 40%, with
+medians of 97,884 KiB in the first five rounds and 97,928 KiB in the last
+five. The final heap estimate also remained higher. These runs cannot
+identify which objects were retained or rule out a slow leak. Keep the
+existing memory budget when deploying this change.
+
+On Ubuntu arm64, a separate 300 s release run with four workers and no
+forced GC verified 94,256 responses including 2,558 binary uploads over
+1,534 connections. RSS samples ranged from 18,972 to 20,992 KiB. The
+process finished at 19,804 KiB and returned to nine descriptors including
+one listening socket.

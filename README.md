@@ -160,6 +160,11 @@ at the high-water mark for that stream. At 100 fully buffered uploads,
 budget about 6.25 MiB per connection for the live rings, plus temporary
 allocations, handler, TLS and protocol overhead.
 
+The HTTP/2 connection reads encrypted bytes in 4 KiB buffers. After a
+read fills one, subsequent reads on that connection use 16 KiB buffers.
+This reduces allocation for short exchanges. The per-stream upload
+window and the TLS plaintext buffer are unchanged.
+
 `Kemal.stop` stops accepting connections, interrupts pending TLS handshakes,
 closes idle HTTP/1.1 keep-alive sockets and sends GOAWAY on HTTP/2.
 Active HTTP/1.1 responses, upgrades and accepted HTTP/2 streams share
@@ -383,7 +388,10 @@ reports the largest sampled RSS at each load. Shorter runs use up to
 half the rounds per window, with at least one sample. `heapUsedKiB` is
 an estimate from heap size minus free bytes. `allocatedKiB` in the raw
 log is cumulative allocation since startup. It can grow even if memory
-is reused. Each drain checks that all 3,007 streams per round closed.
+is reused. The drain summary reports the change in that counter from
+baseline through the last drain divided by the number of rounds as
+`meanAllocatedPerRoundKiB`. Each drain checks that all 3,007 streams per
+round closed.
 
 The control routes belong only to the disposable benchmark server.
 Run these workloads separately on a development machine. They are

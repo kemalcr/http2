@@ -27,11 +27,18 @@ for (const connections of [100, 500, 1000, 0]) {
   const samples = rows.filter(row => row.phase === phase && row.connections === connections);
   assert.equal(samples.length, rounds, "Unexpected sample count at " + connections);
   assert.ok(samples.every((row, i) => row.round === i + 1), "Out-of-order rounds");
-  console.log(JSON.stringify({
+  const summary = {
     phase, connections, rounds, windowSize,
     firstMedian: summarize(samples.slice(0, windowSize)),
     lastMedian: summarize(samples.slice(-windowSize)),
     maxSampledRssKiB: samples.reduce((max, row) => Math.max(max, row.rssKiB), 0),
-  }));
+  };
+  if (phase === "drained") {
+    // Exclude warmup and the optional collection after the quiet period.
+    const allocated = samples.at(-1).allocatedKiB - rows[0].allocatedKiB;
+    assert.ok(Number.isSafeInteger(allocated) && allocated >= 0, "Invalid allocation counters");
+    summary.meanAllocatedPerRoundKiB = Math.round(allocated / rounds);
+  }
+  console.log(JSON.stringify(summary));
 }
 if (rows.at(-1).phase === "settled") console.log(JSON.stringify(rows.at(-1)));
