@@ -1,0 +1,34 @@
+# 0.1.0-alpha
+
+This private candidate adds HTTP/2 over TLS with HTTP/1.1 fallback to
+Kemal 1.15.x. It requires libnghttp2 and a compatible OpenSSL runtime.
+Use a dedicated TLS context and call `Kemal::HTTP2.enable(tls)` after
+registering routes and middleware. Applications that pre-bind a listener
+should call `bind_tls` on the returned server with the same context.
+Let `Kemal.run` return after `Kemal.stop` so the listener can drain.
+
+## Integration checks
+
+An existing Kemal app with its own CLI, middleware and listener binding
+was built in release mode with the local shard and Crystal 1.22.3.
+All 204 application specs passed. A separate loopback run covered the
+following cases.
+
+- Plain HTTP/1.1 and TLS negotiation for HTTP/1.1 and HTTP/2.
+- Identical response bytes across TLS protocols for HTML, CSS and JSON.
+- Gzip decoding, conditional GET with ETag, HEAD and a 404 response.
+- 32 concurrent health checks on one HTTP/2 connection and clean shutdown.
+
+## Before a public release
+
+Review the [listener limits](../README.md#operating-the-server) and
+[validation results](local-validation.md) before deploying. Check memory
+and tail latency in a sustained run and repeat the suite on native
+Linux amd64. The previous amd64 VM ran under Rosetta. The macOS memory
+increase in an experimental TCP configuration remains unexplained.
+The adapter enables TCP_NODELAY only on Linux.
+
+The alpha excludes h2c, HTTP/2 WebSockets, CONNECT tunnels, server push
+and application access to trailers. No change to the Kemal repository
+is required. To revert, restore the app's original listener binding,
+remove the adapter dependency and rebuild with the original lockfile.

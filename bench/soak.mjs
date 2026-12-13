@@ -12,6 +12,8 @@ const origin = `https://127.0.0.1:${Number(process.argv.at(-1))}`;
 const tls = { ca: readFileSync(process.env.TLS_CERT), servername: "localhost" };
 const seconds = Number(process.env.DURATION || 300);
 const sessions = Number(process.env.H2_SESSIONS || 2);
+const rssLimit = Number(process.env.SOAK_RSS_LIMIT_MIB ?? 0);
+assert.ok(Number.isSafeInteger(rssLimit) && rssLimit >= 0);
 assert.ok(Number.isSafeInteger(seconds) && seconds >= 5);
 assert.ok(Number.isSafeInteger(sessions) && sessions > 0);
 let start, end;
@@ -53,6 +55,7 @@ async function sample(phase) {
   if (phase !== "baseline") row.interval = latency(interval);
   if (phase === "drained") row.total = latency(total);
   console.log(JSON.stringify(row));
+  if (rssLimit > 0) assert.ok(rssKiB <= rssLimit * 1024, "Server exceeded the sampled RSS limit");
   return { sockets, descriptors: descriptors - semaphores };
 }
 

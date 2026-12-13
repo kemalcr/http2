@@ -5,8 +5,10 @@ Clients can negotiate `h2` or `http/1.1` on the same listener. Clients
 without ALPN use Crystal's HTTP/1.1 processor. Each HTTP/2 stream gets its
 own Kemal context and runs through the normal middleware and route chain.
 
-This is a private development build. Installing Kemal alone leaves its
-dependencies, compiler requirements and listener unchanged.
+This is a private experimental alpha for integration testing. Installing
+Kemal alone leaves its dependencies, compiler requirements and listener
+unchanged. See the [alpha notes](docs/alpha.md) for compatibility and
+validation limits.
 
 ## Requirements
 
@@ -42,8 +44,11 @@ Commit the application's `shard.lock` to pin the revision.
 dependencies:
   kemal-http2:
     github: kemalcr/kemal-http2
-    branch: main
+    version: 0.1.0-alpha
 ```
+
+To test a sibling checkout, replace `github: kemalcr/kemal-http2` with
+`path: ../kemal-http2` and keep the explicit prerelease version.
 
 Register routes and middleware before enabling the listener. Use a dedicated
 TLS context. The adapter sets TLS restrictions and installs its ALPN callback
@@ -378,6 +383,20 @@ be initialized lazily. Inspect the RSS trend for the chosen workload.
 ```sh
 WORKERS=4 H2_SESSIONS=8 DURATION=300 RELEASE=1 \
   script/local-server bench/server.cr node bench/soak.mjs
+```
+
+For an extended run, capture the raw log and generate a report only
+after the server has shut down successfully. The optional
+`SOAK_RSS_LIMIT_MIB` stops the test if a sample exceeds the chosen server
+RSS threshold. It defaults to zero (disabled) and applies only to the
+benchmark. The report compares the first and last 30 running samples
+(five minutes each), using shorter disjoint windows for short runs.
+
+```sh
+mkdir -p .crystal
+WORKERS=4 H2_SESSIONS=2 DURATION=43200 RELEASE=1 SOAK_RSS_LIMIT_MIB=512 \
+  script/local-server bench/server.cr node bench/soak.mjs > .crystal/soak.jsonl &&
+  node bench/soak-report.mjs < .crystal/soak.jsonl
 ```
 
 The soak server leaves GC to the runtime. Each persistent session sends
