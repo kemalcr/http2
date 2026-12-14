@@ -10,7 +10,7 @@ compiler=${CRYSTAL:-crystal}
 # Crystal spec uses a fixed temporary executable inside the cache.
 # Keep compilers isolated when running the local matrix concurrently.
 version=$("$compiler" env CRYSTAL_VERSION)
-export CRYSTAL_CACHE_DIR="${CRYSTAL_CACHE_DIR:-$PWD/.crystal/cache}/kemal-http2-$version"
+export CRYSTAL_CACHE_DIR="${CRYSTAL_CACHE_DIR:-$PWD/.crystal/cache}/http2-$version"
 mkdir -p "$CRYSTAL_CACHE_DIR"
 pkg-config --modversion libnghttp2
 shards check || shards install

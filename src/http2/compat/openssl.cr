@@ -20,7 +20,7 @@ module Kemal::HTTP2
       {% if LibSSL::Options.has_constant?(:ENABLE_KTLS) %}
         ktls = LibSSL::Options::ENABLE_KTLS
         if ktls.value != 0 && tls.options.includes?(ktls)
-          raise ArgumentError.new("kemal-http2 requires userspace TLS")
+          raise ArgumentError.new("http2 requires userspace TLS")
         end
       {% end %}
     end

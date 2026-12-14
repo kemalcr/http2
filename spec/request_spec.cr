@@ -1,5 +1,5 @@
 require "spec"
-require "../src/kemal-http2"
+require "../src/http2"
 
 private def request_stream(scheme, authority, host)
   stream = Kemal::HTTP2::Stream.new(1, Channel(Kemal::HTTP2::Event).new)

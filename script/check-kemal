@@ -13,6 +13,6 @@ CRYSTAL_PATH="$work/src:$PWD/lib:$("$compiler" env CRYSTAL_PATH)"
 cd "$work"
 cat > spec/00_adapter_spec.cr <<'CR'
 require "spec"
-require "../../../src/kemal-http2"
+require "../../../src/http2"
 CR
 "$compiler" spec

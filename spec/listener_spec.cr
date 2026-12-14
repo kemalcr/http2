@@ -1,5 +1,5 @@
 require "spec"
-require "../src/kemal-http2"
+require "../src/http2"
 
 private class ListenerHandler
   include HTTP::Handler

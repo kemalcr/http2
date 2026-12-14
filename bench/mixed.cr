@@ -1,4 +1,4 @@
-require "../src/kemal-http2"
+require "../src/http2"
 require "weak_ref"
 
 # Only the benchmark can inspect the listener's session set. Keep a bounded

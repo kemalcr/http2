@@ -1,4 +1,4 @@
-require "../src/kemal-http2"
+require "../src/http2"
 
 {% if !flag?(:without_mt) && compare_versions(Crystal::VERSION, "1.21.0") >= 0 %}
   Fiber::ExecutionContext.default.resize(ENV.fetch("WORKERS", "1").to_i)

@@ -1,4 +1,4 @@
-require "../../src/kemal-http2"
+require "../../src/http2"
 
 post "/copy" do |env|
   env.response.content_type = "application/octet-stream"

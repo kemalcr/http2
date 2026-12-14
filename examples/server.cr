@@ -1,4 +1,4 @@
-require "../src/kemal-http2"
+require "../src/http2"
 
 get "/" do |env|
   "Hello from Kemal over #{env.request.version}"

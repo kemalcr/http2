@@ -1,7 +1,7 @@
-# kemal-http2
+# HTTP/2 for Kemal
 
-TLS HTTP/2 for [Kemal](https://github.com/kemalcr/kemal/issues/783).
-Clients can negotiate `h2` or `http/1.1` on the same listener. Clients
+The `http2` shard adds [HTTP/2 support to Kemal](https://github.com/kemalcr/kemal/issues/783)
+over TLS. Clients can negotiate `h2` or `http/1.1` on the same listener. Clients
 without ALPN use Crystal's HTTP/1.1 processor. Each HTTP/2 stream gets its
 own Kemal context and runs through the normal middleware and route chain.
 
@@ -42,13 +42,17 @@ Commit the application's `shard.lock` to pin the revision.
 
 ```yaml
 dependencies:
-  kemal-http2:
-    github: kemalcr/kemal-http2
-    version: 0.1.0-alpha.1
+  http2:
+    github: kemalcr/http2
+    version: 0.1.0-alpha.2
 ```
 
-To test a sibling checkout, replace `github: kemalcr/kemal-http2` with
-`path: ../kemal-http2` and keep the explicit prerelease version.
+To test a sibling checkout, replace `github: kemalcr/http2` with
+`path: ../http2` and keep the explicit prerelease version.
+
+Upgrading from an earlier alpha? Follow the [rename guide](docs/alpha.md#upgrading-to-010-alpha2).
+Shards cannot resolve this adapter and `ysbaddaden/http2` in the same
+dependency graph because both use the name `http2`.
 
 Register routes and middleware before enabling the listener. Use a dedicated
 TLS context. The adapter sets TLS restrictions and installs its ALPN callback
@@ -56,7 +60,7 @@ on this context. Keep the same context when running the server, including
 when passing CLI options.
 
 ```crystal
-require "kemal-http2"
+require "http2"
 
 get "/" do |env|
   "Hello from Kemal over #{env.request.version}"
@@ -299,7 +303,7 @@ deadlines and shutdown. `VARIANTS=1` adds separate
 
 Use `script/check-kemal` after installing shards to run the installed
 Kemal suite from a temporary copy. This checks the default behavior with
-the adapter loaded and HTTP/2 disabled. Load `spec` before `kemal-http2`
+the adapter loaded and HTTP/2 disabled. Load `spec` before `http2`
 in test suites using Kemal 1.15.0's `before_all` or `after_all` hooks.
 Set `KEMAL_SPEC_WORKERS=4` on Crystal 1.21+ to exercise multiple workers.
 
@@ -309,7 +313,7 @@ to run the full strict suite over TLS. This starts a temporary loopback
 app that reads request bodies before responding so the client can finish
 sending trailers. The checker rejects skips, missing cases and failures.
 The JUnit report is saved in the per-compiler cache under
-`.crystal/cache/kemal-http2-<version>/h2spec.xml` by default.
+`.crystal/cache/http2-<version>/h2spec.xml` by default.
 
 `GO_INTEROP=1` uses an optional local Go 1.21+ toolchain. The standard
 `net/http` client checks TLS 1.2 and TLS 1.3 independently, with a verified

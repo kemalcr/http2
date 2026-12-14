@@ -1,5 +1,5 @@
 require "spec"
-require "../src/kemal-http2"
+require "../src/http2"
 
 describe Kemal::HTTP2::Response do
   it "preserves the encoding of an output wrapper when replacing a response" do

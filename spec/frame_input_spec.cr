@@ -1,5 +1,5 @@
 require "spec"
-require "../src/kemal-http2"
+require "../src/http2"
 
 private def example_frames
   preface = "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_slice

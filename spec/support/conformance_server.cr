@@ -1,4 +1,4 @@
-require "../../src/kemal-http2"
+require "../../src/http2"
 
 # Consume the entire request before responding so that uploads and trailers
 # are processed before the application closes its side of the stream.

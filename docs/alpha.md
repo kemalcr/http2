@@ -1,4 +1,4 @@
-# 0.1.0-alpha.1
+# 0.1.0-alpha.2
 
 This experimental adapter adds HTTP/2 over TLS with HTTP/1.1 fallback to
 Kemal 1.15.x. It requires libnghttp2 and a compatible OpenSSL runtime.
@@ -7,7 +7,22 @@ registering routes and middleware. Applications that pre-bind a listener
 should call `bind_tls` on the returned server with the same context.
 Let `Kemal.run` return after `Kemal.stop` so the listener can drain.
 
-## Changes since 0.1.0-alpha
+## Upgrading to 0.1.0-alpha.2
+
+The shard and its entry point are now named `http2`. The namespace and
+listener API remain `Kemal::HTTP2`.
+
+1. Replace the `kemal-http2` dependency with [the new `http2` entry](../README.md#add-to-a-kemal-app)
+   using `github: kemalcr/http2` and `version: 0.1.0-alpha.2`.
+2. Change `require "kemal-http2"` to `require "http2"`.
+3. Run `shards install`, check the source and version in `shard.lock`,
+   and commit the updated lockfile in your application.
+
+The earlier tags still declare `kemal-http2`. If your application already
+depends on `ysbaddaden/http2`, including through another shard, Shards
+cannot resolve both sources under the same name.
+
+## Changes in 0.1.0-alpha.1
 
 - A normal stream close preserves unread upload bytes and EOF. Cancelling
   a stream still wakes blocked readers and releases their buffers.

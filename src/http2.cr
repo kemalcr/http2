@@ -1,14 +1,14 @@
 require "kemal"
 
 {% if compare_versions(Crystal::VERSION, "1.12.0") < 0 %}
-  {% raise "kemal-http2 requires Crystal 1.12.0 or newer" %}
+  {% raise "http2 requires Crystal 1.12.0 or newer" %}
 {% elsif flag?(:without_openssl) %}
-  {% raise "kemal-http2 requires OpenSSL for TLS and ALPN" %}
+  {% raise "http2 requires OpenSSL for TLS and ALPN" %}
 {% else %}
-  require "./kemal-http2/compat/runtime"
-  require "./kemal-http2/compat/openssl"
-  require "./kemal-http2/compat/compress_handler"
-  require "./kemal-http2/*"
+  require "./http2/compat/runtime"
+  require "./http2/compat/openssl"
+  require "./http2/compat/compress_handler"
+  require "./http2/*"
 {% end %}
 
 module Kemal::HTTP2

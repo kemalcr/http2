@@ -1,5 +1,5 @@
 require "spec"
-require "../src/kemal-http2"
+require "../src/http2"
 
 describe Kemal::HTTP2::Input do
   it "limits buffered bytes, wraps the ring and credits consumed bytes" do

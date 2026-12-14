@@ -1,6 +1,6 @@
 require "spec"
 require "digest/sha256"
-require "../src/kemal-http2"
+require "../src/http2"
 require "./support/interop_routes"
 
 {% if !flag?(:without_mt) && compare_versions(Crystal::VERSION, "1.21.0") >= 0 %}
