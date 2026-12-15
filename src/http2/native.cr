@@ -60,6 +60,7 @@ lib LibKemalH2
   fun want_read = nghttp2_session_want_read(Session) : Int32
   fun want_write = nghttp2_session_want_write(Session) : Int32
   fun remote_window = nghttp2_session_get_stream_remote_window_size(Session, Int32) : Int32
+  fun connection_window = nghttp2_session_get_remote_window_size(Session) : Int32
   fun consume_connection = nghttp2_session_consume_connection(Session, Size) : Int32
   fun consume_stream = nghttp2_session_consume_stream(Session, Int32, Size) : Int32
   fun submit_headers = nghttp2_submit_headers(Session, UInt8, Int32, Void*, Field*, Size, Void*) : Int32

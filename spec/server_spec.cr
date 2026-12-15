@@ -102,6 +102,11 @@ get "/ack-headers" do
   "ok"
 end
 
+get "/flush-empty" do |env|
+  env.response.flush
+  ""
+end
+
 get "/fixed" do |env|
   env.response.content_length = 6
   env.response.print "abc"

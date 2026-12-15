@@ -2,6 +2,21 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 
 export default async function responses({ session, h1, h2 }) {
+  // A flushed response with no body can finish while a sibling waits for credit.
+  const initialWindowSize = session.localSettings.initialWindowSize;
+  session.settings({ initialWindowSize: 0 });
+  const blocked = session.request({ ":path": "/fixed" });
+  await once(blocked, "response");
+  const empty = session.request({ ":path": "/flush-empty" });
+  const [fields] = await once(empty, "response");
+  assert.equal(fields[":status"], 200);
+  for await (const chunk of empty) assert.fail("Unexpected body of " + chunk.length + " bytes");
+  assert.equal(empty.rstCode, 0);
+  session.settings({ initialWindowSize });
+  let resumed = "";
+  for await (const chunk of blocked) resumed += chunk;
+  assert.equal(resumed, "abcdef");
+
   const noContent = await h2("/no-content");
   assert.equal(noContent.status, 204);
   assert.equal(noContent.headers["content-length"], undefined);

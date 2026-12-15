@@ -103,6 +103,14 @@ module Kemal::HTTP2
         respond(event)
       when Output
         return unless stream = @streams[event.id]?
+        # With no credit nghttp2 won't poll the DATA provider, even for
+        # an empty EOF. All prior writes were acknowledged, so an empty
+        # trailing HEADERS block can end the stream without a window update.
+        if event.final && event.bytes.empty? &&
+           (LibKemalH2.remote_window(@native, event.id) == 0 || LibKemalH2.connection_window(@native) == 0)
+          check LibKemalH2.submit_headers(@native, LibKemalH2::END_STREAM, event.id, nil, nil, 0, nil)
+          return
+        end
         stream.pending = event
         if stream.deferred
           stream.deferred = false
