@@ -28,9 +28,8 @@ module Kemal::HTTP2
       return false unless super
       headers.delete("Content-Length")
       # A failed download must not turn the error page into an attachment.
-      # Keep the unsatisfied range metadata on a 416 response.
       headers.delete("Content-Disposition")
-      headers.delete("Content-Range") if status_code == 206
+      headers.delete("Content-Range") unless status_code == 416
       # Drop the old coding unless an installed output wrapper can still
       # encode the replacement as it is written.
       if output.is_a?(Body) || output.is_a?(Kemal::HeadRequestHandler::NullIO)
@@ -64,6 +63,9 @@ module Kemal::HTTP2
       # The stdlib infers a length from the output buffer on close. A 205
       # discards that buffer. HEAD and 304 may describe a representation.
       headers.delete("Content-Length") if status.no_content? || status.reset_content?
+      # Kemal 1.15 can discard a 416 body before setting the replacement
+      # status. Check the final status even when the handler flushes early.
+      headers.delete("Content-Range") unless status_code.in?(206, 416)
       fields = fields_for(status_code.to_s, headers)
       # Middleware can still edit the header map after a flush. Validate
       # writes against the length sent in the final HEADERS block.

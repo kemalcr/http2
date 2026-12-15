@@ -9,7 +9,7 @@ export default async function assets({ session, h2, withoutZlib }) {
   assert.equal(range.headers["content-range"], "bytes 101-70104/131072");
   assert.equal(range.data, asset.slice(101, 70105));
   const errorPage = await h2("/error");
-  for (const fields of [{}, { range: "bytes=1-4" }]) {
+  for (const fields of [{}, { range: "bytes=1-4" }, { range: "bytes=150000-" }]) {
     const failed = await h2("/failed-download", "GET", undefined, undefined, fields);
     assert.equal(failed.status, 500);
     assert.equal(failed.headers["content-disposition"], undefined);
