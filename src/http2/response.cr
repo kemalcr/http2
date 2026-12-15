@@ -72,7 +72,7 @@ module Kemal::HTTP2
       body = body_output
       body.declared_length = fields.find { |name, _| name == "content-length" }.try { |field| field[1].to_i64? }
       mark_headers_written
-      @stream.submit(fields, body.bodyless? || body.declared_length == 0)
+      @stream.submit(fields, body.bodyless? || body.declared_length == 0, keep_input: !body.ending?)
     end
 
     private def fields_for(code, headers, *, interim = false)
@@ -92,7 +92,7 @@ module Kemal::HTTP2
     # response block per stream may be outstanding, even for a large file.
     private class Body < HTTP::Server::Response::Output
       property declared_length : Int64?
-      @ending = false
+      getter? ending = false
       @finished = false
       @written = 0_i64
 
@@ -129,6 +129,9 @@ module Kemal::HTTP2
         return if closed?
         @ending = true
         super
+        # A header-only flush closed the response side while the handler
+        # still owned the upload. It can now release any unread input.
+        @stream.reset(LibKemalH2::NO_ERROR) if @stream.keep_input?
         return if bodyless?
         if length = @declared_length
           raise IO::Error.new("Incomplete response") unless @written == length

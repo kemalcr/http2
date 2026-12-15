@@ -2,7 +2,7 @@ module Kemal::HTTP2
   record Headers, id : Int32, fields : Array(Tuple(String, String)), final : Bool, interim : Bool = false
   record Output, id : Int32, bytes : Bytes, final : Bool
   record Consumed, id : Int32, size : Int32
-  record Reset, id : Int32
+  record Reset, id : Int32, code : UInt32 = LibKemalH2::INTERNAL_ERROR
   alias Event = Bytes | Headers | Output | Consumed | Reset | Nil
 
   # The owner fiber never waits for application reads. The advertised stream
@@ -170,8 +170,13 @@ module Kemal::HTTP2
       0
     end
 
-    def submit(fields, final, *, interim = false)
+    # Published once before the final HEADERS event. The handler can still
+    # read the request after flushing a response that cannot carry DATA.
+    getter? keep_input = false
+
+    def submit(fields, final, *, interim = false, keep_input = false)
       check_open
+      @keep_input = true if final && keep_input && @input
       @events.send(Headers.new(@id, fields, final, interim))
     rescue Channel::ClosedError
       raise IO::Error.new("Connection closed")
@@ -187,8 +192,8 @@ module Kemal::HTTP2
       raise IO::Error.new("HTTP/2 stream closed")
     end
 
-    def reset
-      @events.send(Reset.new(@id)) unless @sent.closed?
+    def reset(code : UInt32 = LibKemalH2::INTERNAL_ERROR)
+      @events.send(Reset.new(@id, code)) unless @sent.closed?
     rescue Channel::ClosedError
     end
 

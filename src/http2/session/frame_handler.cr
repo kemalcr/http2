@@ -74,7 +74,7 @@ module Kemal::HTTP2
       return unless frame.kind.in?(LibKemalH2::HEADERS, LibKemalH2::DATA)
       return unless frame.flags.bits_set?(LibKemalH2::END_STREAM)
       # An early response can finish before its upload (RFC 9113 §8.1).
-      if (stream = @streams[frame.id]?) && !stream.received_end
+      if (stream = @streams[frame.id]?) && !stream.received_end && !stream.keep_input?
         reset(frame.id, LibKemalH2::NO_ERROR)
       end
     end

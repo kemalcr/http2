@@ -120,7 +120,7 @@ module Kemal::HTTP2
         return unless @streams.has_key?(event.id)
         check LibKemalH2.consume_stream(@native, event.id, event.size)
       when Reset
-        reset(event.id, LibKemalH2::INTERNAL_ERROR) if @streams.has_key?(event.id)
+        reset(event.id, event.code) if @streams.has_key?(event.id)
       end
     end
 

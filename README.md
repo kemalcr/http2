@@ -249,6 +249,8 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
 - On HTTP/2, an explicit `env.response.flush` can send headers and cookies
   before the first body bytes. Set the status and headers before flushing.
   HEAD, 204, 205 and 304 responses finish with headers alone.
+  After flushing a header-only response, the handler can still read an
+  ongoing upload until it closes the response or returns.
 - The adapter trims leading and trailing spaces and horizontal tabs from
   each outgoing field value. It preserves internal whitespace and repeated
   fields. See [RFC 9113 §8.2.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2.1).

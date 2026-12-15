@@ -55,6 +55,27 @@ export default async function uploads({ session, h2 }) {
   assert.equal(message, "upload declined");
   assert.equal(early.rstCode, 0);
 
+  // A header-only response can finish before the handler reads the upload.
+  const suffix = "x".repeat(131073);
+  for (const status of [200, 204, 205]) {
+    const continued = session.request({ ":method": "POST", ":path": "/upload-after-flush?read=1&status=" + status });
+    continued.write("first");
+    const [headers] = await once(continued, "response");
+    assert.equal(headers[":status"], status);
+    assert.equal(headers["content-length"], status === 200 ? "0" : undefined);
+    continued.end(suffix);
+    for await (const chunk of continued) assert.fail("Unexpected body of " + chunk.length + " bytes");
+    assert.equal((await h2("/upload-after-flush")).data, "first" + suffix, "upload after " + status);
+  }
+
+  // When the handler returns without reading, release the open request side.
+  const ignored = session.request({ ":method": "POST", ":path": "/upload-after-flush?status=204" });
+  const closed = once(ignored, "close");
+  ignored.write("partial");
+  ignored.resume();
+  await closed;
+  assert.equal(ignored.rstCode, 0);
+
   // Multiple bidirectional transfers share one connection and exceed both
   // the stream and connection windows. Each has a distinct binary payload.
   await Promise.all(Array.from({ length: 8 }, (_, i) => checkCopy(session, 131073 + i, i)));
