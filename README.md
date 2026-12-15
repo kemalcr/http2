@@ -44,13 +44,13 @@ Commit the application's `shard.lock` to pin the revision.
 dependencies:
   http2:
     github: kemalcr/http2
-    version: 0.1.0-alpha.2
+    version: 0.1.0-alpha.3
 ```
 
 To test a sibling checkout, replace `github: kemalcr/http2` with
 `path: ../http2` and keep the explicit prerelease version.
 
-Upgrading from an earlier alpha? Follow the [rename guide](docs/alpha.md#upgrading-to-010-alpha2).
+Upgrading from an earlier alpha? See the [upgrade guide](docs/alpha.md#upgrading-to-010-alpha3).
 Shards cannot resolve this adapter and `ysbaddaden/http2` in the same
 dependency graph because both use the name `http2`.
 

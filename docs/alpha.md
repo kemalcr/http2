@@ -1,4 +1,4 @@
-# 0.1.0-alpha.2
+# 0.1.0-alpha.3
 
 This experimental adapter adds HTTP/2 over TLS with HTTP/1.1 fallback to
 Kemal 1.15.x. It requires libnghttp2 and a compatible OpenSSL runtime.
@@ -7,20 +7,34 @@ registering routes and middleware. Applications that pre-bind a listener
 should call `bind_tls` on the returned server with the same context.
 Let `Kemal.run` return after `Kemal.stop` so the listener can drain.
 
-## Upgrading to 0.1.0-alpha.2
+## Changes in 0.1.0-alpha.3
 
-The shard and its entry point are now named `http2`. The namespace and
-listener API remain `Kemal::HTTP2`.
+- Error pages no longer inherit `Content-Range` from a discarded 416
+  response. A 416 response still reports the resource size.
+- A flushed response can finish without waiting for more flow control
+  credit when there are no bytes left to send.
+- Flushing a header-only response leaves the upload readable until the
+  handler closes the response or returns.
+- Contributors can [run selected TLS scenarios](../README.md#check-locally)
+  in parallel with a separate listener for each scenario.
+
+## Upgrading to 0.1.0-alpha.3
+
+From alpha.2, set the `http2` version to `0.1.0-alpha.3` in `shard.yml`,
+run `shards update http2` and commit the updated `shard.lock`. The entry
+point, listener API and minimum Crystal version are unchanged.
+
+For versions before alpha.2, the shard and entry point have also changed.
 
 1. Replace the `kemal-http2` dependency with [the new `http2` entry](../README.md#add-to-a-kemal-app)
-   using `github: kemalcr/http2` and `version: 0.1.0-alpha.2`.
+   using `github: kemalcr/http2` and `version: 0.1.0-alpha.3`.
 2. Change `require "kemal-http2"` to `require "http2"`.
 3. Run `shards install`, check the source and version in `shard.lock`,
    and commit the updated lockfile in your application.
 
-The earlier tags still declare `kemal-http2`. If your application already
-depends on `ysbaddaden/http2`, including through another shard, Shards
-cannot resolve both sources under the same name.
+If your application already depends on `ysbaddaden/http2`, including
+through another shard, Shards cannot resolve both sources under the same
+name.
 
 ## Changes in 0.1.0-alpha.1
 
