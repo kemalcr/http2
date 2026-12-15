@@ -287,11 +287,23 @@ CRYSTAL=/path/to/crystal-1.12.0 FORMAT=0 script/check
 H2SPEC=/path/to/h2spec RELEASE=1 script/check
 ```
 
-To run one TLS scenario, set `H2_SCENARIO` to a name from
-[`spec/client.mjs`](spec/client.mjs), for example
-`H2_SCENARIO=admission crystal spec spec/server_spec.cr`. Each Node test
-uses a fresh HTTP/2 session on the shared listener. Shutdown runs last.
-`script/check` always clears the filter and runs all scenarios.
+For focused work, use the filenames in [spec/integration](spec/integration)
+without their extensions. Run `shards install` first in a fresh worktree.
+
+```sh
+crystal spec spec/input_spec.cr spec/stream_spec.cr
+H2_SCENARIO=admission crystal spec spec/server_spec.cr
+script/check-scenarios uploads responses shutdown
+```
+
+`script/check-scenarios` compiles the test server once and runs the named
+scenarios in parallel. Each gets a separate process, certificate and port.
+Logs appear in argument order. The build uses a temporary cache unless
+you set `CRYSTAL_CACHE_DIR`. Give concurrent builds separate cache paths.
+
+`script/check` always clears the scenario filter. Its full run exercises
+the shared listener with a fresh HTTP/2 session per scenario and runs
+shutdown last.
 
 The default command checks dependencies, formatting, the example and
 integration specs. Crystal 1.21+ also runs with four workers and Kemal's

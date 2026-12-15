@@ -23,7 +23,7 @@ for client in spec/client.mjs spec/integration/*.mjs spec/support/*.mjs bench/*.
 done
 node spec/support/soak-report.mjs
 for server in bench/*.cr; do "$compiler" build "$server" --no-codegen; done
-if command -v shellcheck >/dev/null; then shellcheck script/check script/check-kemal script/local-server; fi
+if command -v shellcheck >/dev/null; then shellcheck script/check script/check-kemal script/check-scenarios script/local-server; fi
 if command -v actionlint >/dev/null && [[ -d .github/workflows ]]; then actionlint .github/workflows/*.yml; fi
 "$compiler" spec
 case "$version" in

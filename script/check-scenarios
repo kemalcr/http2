@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Compile once, then run each selected scenario on its own TLS listener.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+if (( $# == 0 )); then
+  echo "Usage: script/check-scenarios uploads responses ..." >&2
+  exit 2
+fi
+for name in "$@"; do
+  if [[ ! "$name" =~ ^[[:alnum:]_-]+$ || ! -f "spec/integration/$name.mjs" ]]; then
+    echo "Unknown H2_SCENARIO: $name" >&2
+    exit 2
+  fi
+done
+
+mkdir -p .crystal
+work=$(mktemp -d "$PWD/.crystal/scenarios.XXXXXXXX")
+trap 'rm -r "$work"' EXIT
+# Keep concurrent builds independent, even inside the same checkout.
+export CRYSTAL_CACHE_DIR="${CRYSTAL_CACHE_DIR:-$work/cache}"
+"${CRYSTAL:-crystal}" build spec/server_spec.cr -o "$work/server"
+
+pids=()
+for name in "$@"; do
+  H2_SCENARIO="$name" "$work/server" >"$work/${#pids[@]}.log" 2>&1 &
+  pids+=("$!")
+done
+
+# Print whole logs in argument order and report every failure.
+status=0
+for i in "${!pids[@]}"; do
+  wait "${pids[i]}" || status=1
+  printf '\n==> %s\n' "$1"
+  cat "$work/$i.log"
+  shift
+done
+exit "$status"
