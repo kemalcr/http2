@@ -54,10 +54,7 @@ module Kemal::HTTP2
       return unless stream = @streams[frame.id]?
       return if stream.dispatch_state.rejected?
       stream.progress = Kemal::HTTP2.now
-      if frame.flags.bits_set?(LibKemalH2::END_STREAM)
-        stream.received_end = true
-        stream.input.try &.finish
-      end
+      stream.finish_input if frame.flags.bits_set?(LibKemalH2::END_STREAM)
       admit_request(stream) if stream.dispatch_state.pending?
     end
 

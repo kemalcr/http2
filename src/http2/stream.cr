@@ -26,9 +26,16 @@ module Kemal::HTTP2
     def initialize(@id, @events : Channel(Event))
     end
 
-    def start_dispatch : Nil
+    def start_dispatch(*, receive_body : Bool = false) : Nil
       raise IO::Error.new("Stream is no longer pending") unless @dispatch_state.pending?
+      @input = Input.new(@id, @events) if receive_body && !@received_end
       @dispatch_state = DispatchState::Started
+    end
+
+    # END_STREAM may arrive with the initial headers, data or trailers.
+    def finish_input : Nil
+      @received_end = true
+      @input.try &.finish
     end
 
     # A reset is queued until the current batch of frames has been read.
@@ -97,6 +104,15 @@ module Kemal::HTTP2
       unless @received_end && code == LibKemalH2::NO_ERROR
         @input.try &.finish(cancelled: true)
       end
+    end
+
+    # The provider only needs a wakeup if it previously asked for data.
+    # Install the slice first so a resumed read can consume it immediately.
+    def queue_output(chunk : Output, &) : Nil
+      @pending = chunk
+      return unless @deferred
+      @deferred = false
+      yield
     end
 
     def provide(buffer, length, flags) : LibC::SSizeT

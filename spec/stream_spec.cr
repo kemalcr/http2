@@ -2,6 +2,39 @@ require "spec"
 require "../src/http2"
 
 describe Kemal::HTTP2::Stream do
+  it "only creates an input for a handler with an open request body" do
+    events = Channel(Kemal::HTTP2::Event).new(1)
+    complete = Kemal::HTTP2::Stream.new(1, events)
+    complete.finish_input
+    complete.start_dispatch(receive_body: true)
+    complete.input.should be_nil
+
+    declined = Kemal::HTTP2::Stream.new(3, events)
+    declined.start_dispatch
+    declined.input.should be_nil
+  end
+
+  it "resumes a deferred provider once and marks EOF on the last slice" do
+    stream = Kemal::HTTP2::Stream.new(1, Channel(Kemal::HTTP2::Event).new)
+    bytes = Bytes.new(2)
+    flags = 0_u32
+    stream.provide(bytes.to_unsafe, bytes.size, pointerof(flags)).should eq(LibKemalH2::DEFERRED)
+    output = Kemal::HTTP2::Output.new(1, "abc".to_slice, true)
+    resumed = 0
+    stream.queue_output(output) do
+      resumed += 1
+      stream.provide(bytes.to_unsafe, bytes.size, pointerof(flags)).should eq(2)
+    end
+    resumed.should eq(1)
+    bytes.should eq("ab".to_slice)
+    flags.should eq(0)
+    stream.deferred.should be_false
+    stream.provide(bytes.to_unsafe, bytes.size, pointerof(flags)).should eq(1)
+    bytes[0].should eq('c'.ord)
+    flags.should eq(LibKemalH2::EOF)
+    stream.pending.should be_nil
+  end
+
   it "preserves unread bytes after normal completion but cancels early responses and resets" do
     events = Channel(Kemal::HTTP2::Event).new(1)
     cases = [
@@ -11,11 +44,10 @@ describe Kemal::HTTP2::Stream do
     ]
     cases.each do |ended, code, expected|
       stream = Kemal::HTTP2::Stream.new(1, events)
-      input = Kemal::HTTP2::Input.new(1, events)
-      stream.input = input
+      stream.start_dispatch(receive_body: true)
+      input = stream.input.not_nil!
       input.push("body".to_slice)
-      stream.received_end = ended
-      input.finish if ended
+      stream.finish_input if ended
       stream.done(code)
       if expected
         input.gets_to_end.should eq(expected)
@@ -30,10 +62,11 @@ describe Kemal::HTTP2::Stream do
   it "drops unread upload and pending response buffers on cancellation" do
     events = Channel(Kemal::HTTP2::Event).new(1)
     stream = Kemal::HTTP2::Stream.new(1, events)
-    input = Kemal::HTTP2::Input.new(1, events)
-    stream.input = input
+    stream.start_dispatch(receive_body: true)
+    input = stream.input.not_nil!
     input.push(Bytes.new(Kemal::HTTP2::Input::WINDOW))
-    stream.pending = Kemal::HTTP2::Output.new(1, Bytes.new(32_768), false)
+    output = Kemal::HTTP2::Output.new(1, Bytes.new(32_768), false)
+    stream.queue_output(output) { fail "unexpected provider wakeup" }
     stream.done
     stream.pending.nil?.should be_true
     input.@buffer.size.should eq(0)

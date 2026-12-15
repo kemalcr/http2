@@ -10,11 +10,7 @@ module Kemal::HTTP2
         check LibKemalH2.submit_headers(@native, LibKemalH2::END_STREAM, event.id, nil, nil, 0, nil)
         return
       end
-      stream.pending = event
-      if stream.deferred
-        stream.deferred = false
-        check LibKemalH2.resume(@native, event.id)
-      end
+      stream.queue_output(event) { check LibKemalH2.resume(@native, event.id) }
     end
 
     private def respond(event : Headers)
