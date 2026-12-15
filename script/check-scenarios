@@ -19,7 +19,8 @@ work=$(mktemp -d "$PWD/.crystal/scenarios.XXXXXXXX")
 trap 'rm -r "$work"' EXIT
 # Keep concurrent builds independent, even inside the same checkout.
 export CRYSTAL_CACHE_DIR="${CRYSTAL_CACHE_DIR:-$work/cache}"
-"${CRYSTAL:-crystal}" build spec/server_spec.cr -o "$work/server"
+fixtures=$(IFS=,; printf '%s' "$*")
+H2_SCENARIO="$fixtures" "${CRYSTAL:-crystal}" build spec/server_spec.cr -o "$work/server"
 
 pids=()
 for name in "$@"; do

@@ -44,11 +44,6 @@ get "/partial" do |env|
   raise "expected partial response"
 end
 
-get "/error" do |env|
-  env.response.print "discard me"
-  raise "expected test exception"
-end
-
 get "/buffered-error" do |env|
   env.response.headers["X-Request-Id"] = "kept"
   env.response.headers["Content-Encoding"] = "gzip"

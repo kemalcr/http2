@@ -32,9 +32,12 @@ For example, run `crystal spec spec/input_spec.cr spec/stream_spec.cr` and
 
 Add a scenario in `spec/integration/<name>.mjs` with a default async export.
 Put its routes in the matching `.cr` file. Both are discovered automatically.
+Focused builds include only selected fixtures and `spec/support/common_routes.cr`.
+For routes shared by a few scenarios, require a helper from each fixture.
+For example, uploads and hints share `spec/support/interop_routes.cr` with Go.
+Run the new scenario on its own to check for missing dependencies.
 Choose unique paths because the full run registers all routes together.
-Use `Integration.after_scenario("name")` for checks that need the stopped
-server. The Go client shares routes from `spec/support/interop_routes.cr`.
+Use `Integration.after_scenario("name")` for checks that need the stopped server.
 
 After combining changes, run `script/check` locally to exercise the shared
 listener. See [the compatibility checks](README.md#check-locally) for

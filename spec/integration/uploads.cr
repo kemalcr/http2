@@ -1,3 +1,5 @@
+require "../support/interop_routes"
+
 post "/early" do |env|
   env.response.status_code = 413
   "upload declined"

@@ -296,8 +296,10 @@ H2_SCENARIO=admission crystal spec spec/server_spec.cr
 script/check-scenarios uploads responses shutdown
 ```
 
-`script/check-scenarios` compiles the test server once and runs the named
-scenarios in parallel. Each gets a separate process, certificate and port.
+`script/check-scenarios` compiles the selected Crystal fixtures and their
+shared routes once, then runs the named scenarios in parallel. An unfinished
+fixture outside the selection can stay in your checkout. Each scenario
+gets a separate process, certificate and port.
 Logs appear in argument order. The build uses a temporary cache unless
 you set `CRYSTAL_CACHE_DIR`. Give concurrent builds separate cache paths.
 

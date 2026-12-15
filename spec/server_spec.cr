@@ -1,6 +1,6 @@
 require "spec"
 require "../src/http2"
-require "./support/interop_routes"
+require "./support/common_routes"
 
 {% if !flag?(:without_mt) && compare_versions(Crystal::VERSION, "1.21.0") >= 0 %}
   Fiber::ExecutionContext.default.resize(4) if ENV["SPEC_PARALLEL"]?
@@ -21,7 +21,17 @@ module Integration
   end
 end
 
-require "./integration/*"
+# The parallel runner compiles a set of fixtures once, then picks one
+# scenario per process. A client can also use only the common routes.
+{% if names = env("H2_SCENARIO") %}
+  {% for name in names.split(",") %}
+    {% if name =~ /^[a-zA-Z0-9_-]+$/ && file_exists?(__DIR__ + "/integration/" + name + ".cr") %}
+      require {{ "./integration/" + name }}
+    {% end %}
+  {% end %}
+{% else %}
+  require "./integration/*"
+{% end %}
 
 private class RetryMiddleware
   include HTTP::Handler
