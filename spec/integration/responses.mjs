@@ -49,6 +49,15 @@ export default async function responses({ session, h1, h2 }) {
     assert.equal(reply.data, "abcdef");
   }
 
+  assert.equal((await h2("/fixed")).data, "abcdef");
+  const partial = session.request({ ":path": "/partial" });
+  partial.resume();
+  const [failure] = await once(partial, "error");
+  assert.equal(failure.code, "ERR_HTTP2_STREAM_ERROR");
+  assert.equal(partial.rstCode, 2);
+  assert.equal((await h2("/")).data, "HTTP/2.0");
+  console.log("Streamed a fixed body and isolated a failed response");
+
   // An exception before the first flush replaces the pending gzip body.
   const errorPage = await h2("/error");
   assert.equal(errorPage.status, 500);

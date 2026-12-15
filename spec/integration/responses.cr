@@ -1,0 +1,75 @@
+headers_ack = Channel(Nil).new(1)
+get "/flush-headers" do |env|
+  env.response.cookies["stage"] = HTTP::Cookie.new("stage", "started")
+  env.response.flush
+  select
+  when headers_ack.receive
+    "acknowledged"
+  when timeout(1.second)
+    "late"
+  end
+end
+
+get "/ack-headers" do
+  headers_ack.send(nil)
+  "ok"
+end
+
+get "/flush-empty" do |env|
+  env.response.flush
+  ""
+end
+
+get "/fixed" do |env|
+  env.response.content_length = 6
+  env.response.print "abc"
+  env.response.flush
+  "def"
+end
+
+get "/late-length/:mode" do |env|
+  response = env.response
+  response.content_length = 6 if env.params.url["mode"] == "fixed"
+  response.print "abc"
+  response.flush
+  # Middleware can still edit the map after the headers went on the wire.
+  response.headers["Content-Length"] = "3"
+  "def"
+end
+
+get "/partial" do |env|
+  env.response.content_length = 6
+  env.response.print "abc"
+  env.response.flush
+  raise "expected partial response"
+end
+
+get "/error" do |env|
+  env.response.print "discard me"
+  raise "expected test exception"
+end
+
+get "/buffered-error" do |env|
+  env.response.headers["X-Request-Id"] = "kept"
+  env.response.headers["Content-Encoding"] = "gzip"
+  env.response.content_length = 128
+  env.response.write(Bytes[0x1f, 0x8b, 0x08])
+  raise "error before flush"
+end
+
+get "/no-content" do |env|
+  env.response.status_code = 204
+  env.response.content_length = 0
+  ""
+end
+
+get "/reset-content" do |env|
+  env.response.status_code = 205
+  "unused"
+end
+
+get "/cached-length" do |env|
+  env.response.status_code = 304
+  env.response.content_length = 42
+  ""
+end
