@@ -1,0 +1,49 @@
+module Kemal::HTTP2
+  class Server < HTTP::Server
+    # :nodoc:
+    def dispatch_stream(stream, remote, local, &finished : ->)
+      spawn do
+        begin
+          handle_stream(stream, remote, local)
+        ensure
+          finished.call
+        end
+      end
+    end
+
+    private def handle_stream(stream, remote, local)
+      response = Kemal::HTTP2::Response.new(stream, stream.method == "HEAD")
+      if stream.method == "CONNECT"
+        response.respond_with_status(501)
+        return
+      end
+      if stream.path.bytesize > max_request_line_size
+        response.respond_with_status(414)
+        return
+      end
+      begin
+        request = Kemal::HTTP2::Request.from_stream(stream)
+      rescue ArgumentError
+        response.respond_with_status(400)
+        return
+      end
+
+      @handler.call(context_for(request, response, remote, local))
+      response.close
+    rescue ex : IO::Error | HTTP::Server::ClientError
+      Kemal::Log.debug(exception: ex) { "HTTP/2 stream ended" }
+      stream.reset
+    rescue ex
+      Kemal::Log.error(exception: ex) { "Unhandled HTTP/2 stream exception" }
+      if response && !response.headers_sent?
+        begin
+          response.respond_with_status(500)
+        rescue IO::Error | HTTP::Server::ClientError
+          stream.reset
+        end
+      else
+        stream.reset
+      end
+    end
+  end
+end

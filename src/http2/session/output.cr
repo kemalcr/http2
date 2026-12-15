@@ -1,0 +1,53 @@
+module Kemal::HTTP2
+  class Session
+    private def queue_output(event : Output)
+      return unless stream = @streams[event.id]?
+      # With no credit nghttp2 won't poll the DATA provider, even for
+      # an empty EOF. All prior writes were acknowledged, so an empty
+      # trailing HEADERS block can end the stream without a window update.
+      if event.final && event.bytes.empty? &&
+         (LibKemalH2.remote_window(@native, event.id) == 0 || LibKemalH2.connection_window(@native) == 0)
+        check LibKemalH2.submit_headers(@native, LibKemalH2::END_STREAM, event.id, nil, nil, 0, nil)
+        return
+      end
+      stream.pending = event
+      if stream.deferred
+        stream.deferred = false
+        check LibKemalH2.resume(@native, event.id)
+      end
+    end
+
+    private def respond(event : Headers)
+      # Both submission APIs copy the field bytes before returning.
+      fields = event.fields.map do |name, value|
+        LibKemalH2::Field.new(name: name.to_unsafe, namelen: name.bytesize,
+          value: value.to_unsafe, valuelen: value.bytesize,
+          flags: (name == "set-cookie" ? 1_u8 : 0_u8))
+      end
+      # An informational HEADERS block has no DATA provider and must leave
+      # the stream available for further hints and the final response.
+      if event.interim
+        check LibKemalH2.submit_headers(@native, 0, event.id, nil, fields.to_unsafe, fields.size, nil)
+        return
+      end
+      provider = LibKemalH2::Provider.new(read: ->Session.read_callback(Void*, Int32, UInt8*, LibC::SizeT, UInt32*, Void*, Void*))
+      check LibKemalH2.respond(@native, event.id, fields.to_unsafe, fields.size,
+        event.final ? Pointer(LibKemalH2::Provider).null : pointerof(provider))
+    end
+
+    private def flush
+      loop do
+        count = LibKemalH2.send(@native, out bytes)
+        check(count)
+        break if count == 0
+        @socket.write(Bytes.new(bytes, count.to_i))
+      end
+      @socket.flush
+    end
+
+    private def reset(id, code)
+      check LibKemalH2.reset(@native, 0, id, code)
+      @server.record_refusal if code == LibKemalH2::REFUSED_STREAM
+    end
+  end
+end

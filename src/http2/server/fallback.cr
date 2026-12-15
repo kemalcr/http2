@@ -1,0 +1,63 @@
+module Kemal::HTTP2
+  class Server < HTTP::Server
+    # The stdlib processes a keep-alive connection on its serving fiber.
+    # Interrupt reads through the raw socket, never through a TLS object
+    # owned by another fiber.
+    private class Fallback
+      getter io : IO
+      getter raw : IO
+      property busy = false
+
+      def initialize(@io, @raw)
+      end
+    end
+
+    private def serve_fallback(io, raw)
+      # Keep stricter listener timeouts. These apply to blocking socket I/O
+      # between requests, during processing and after HTTP/1.1 upgrades.
+      if duration = @fallback_timeout
+        if io.is_a?(Socket) || io.is_a?(OpenSSL::SSL::Socket::Server)
+          io.read_timeout = capped_timeout(io.read_timeout, duration)
+          io.write_timeout = capped_timeout(io.write_timeout, duration)
+        end
+      end
+      @guard.synchronize do
+        return if @stopping
+        @handshakes.delete(raw) if raw
+        @fallback[Fiber.current] = Fallback.new(io, raw || io)
+      end
+      process_fallback(io)
+    end
+
+    private def handle_fallback(context : HTTP::Server::Context) : Nil
+      client = @guard.synchronize do
+        unless admit_handler?
+          @rejected_http1_requests += 1
+          context.response.status_code = 503
+          context.response.headers["Connection"] = "close"
+          context.response.content_length = 0
+          return
+        end
+        current = @fallback[Fiber.current]
+        current.busy = true
+        current
+      end
+      begin
+        @handler.call(context)
+        return if context.response.upgrade_handler
+        # Keep the socket busy through the final buffered write.
+        context.response.close
+        client.io.flush
+      ensure
+        # RequestProcessor may reuse the connection after ClientError.
+        # Only an upgrade keeps its slot until connection teardown.
+        unless context.response.upgrade_handler
+          @guard.synchronize do
+            client.busy = false
+            finish_handler
+          end
+        end
+      end
+    end
+  end
+end
