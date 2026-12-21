@@ -87,6 +87,10 @@ module Kemal::HTTP2
           Kemal::Utils.append_vary(headers, "Accept-Encoding")
           # A 206 already describes byte offsets in the selected representation.
           return unless writing && !response.status_code.in?(206, 304)
+          # send_file sets a range policy and known size for stored bytes.
+          # Its HEAD fast path uses that size without writing to this IO.
+          return if headers.has_key?("Accept-Ranges") && headers.has_key?("Content-Length")
+
           accept = @context.request.headers["Accept-Encoding"]?
           coding = Kemal::Utils.select_content_coding(accept, {"gzip", "deflate"})
           return unless coding && coding != "identity"

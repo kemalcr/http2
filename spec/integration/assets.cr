@@ -11,7 +11,7 @@ end
 
 get "/asset" do |env|
   File.tempfile("kemal-asset", ".txt") do |file|
-    file << ("0123456789abcdef" * 8192)
+    file << (env.params.query["small"]? ? "a" * 100 : "0123456789abcdef" * 8192)
     file.flush
     send_file(env, file.path)
   ensure
