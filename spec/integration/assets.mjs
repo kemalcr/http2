@@ -9,6 +9,14 @@ export default async function assets({ session, h2, withoutZlib }) {
   assert.equal(range.headers["content-range"], "bytes 101-70104/131072");
   assert.equal(range.data, asset.slice(101, 70105));
   for (const coding of ["gzip", "deflate"]) {
+    // send_file can answer HEAD from the file size without reading the file.
+    const accept = { "accept-encoding": coding };
+    const small = await h2("/asset?small=1", "GET", undefined, undefined, accept);
+    const head = await h2("/asset?small=1", "HEAD", undefined, undefined, accept);
+    assert.equal(small.headers["content-encoding"], undefined);
+    assert.equal(small.data, "a".repeat(100));
+    assert.equal(head.headers["content-encoding"], undefined);
+    assert.equal(head.headers["content-length"], String(Buffer.byteLength(small.data)));
     const part = await h2("/asset", "GET", undefined, undefined, {
       range: "bytes=1-4", "accept-encoding": coding,
     });
@@ -60,6 +68,11 @@ export default async function assets({ session, h2, withoutZlib }) {
       const parts = [];
       for await (const part of stream) parts.push(part);
       const body = Buffer.concat(parts);
+      if (coding === "gzip") {
+        assert.equal(headers.etag, '"page-v1-gzip"');
+        // MTIME must be independent of the request's wall clock.
+        assert.equal(body.readUInt32LE(4), 0);
+      }
       const decode = coding === "gzip" ? gunzipSync : inflateSync;
       assert.equal((coding ? decode(body) : body).toString(), text);
       const head = await h2("/dynamic", "HEAD", undefined, undefined, { "accept-encoding": accept });

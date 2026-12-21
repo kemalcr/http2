@@ -28,10 +28,26 @@ module Kemal::HTTP2
     {% unless flag?(:without_zlib) %}
       # Decide at the first write, after the route selects a status and
       # representation. HEAD uses the same writer over Kemal's byte counter.
-      private class EncodedOutput < IO
+      class EncodedOutput < IO
         @decided = false
+        @io : IO
 
-        def initialize(@io : IO, @context : HTTP::Server::Context)
+        def initialize(@original : IO, @context : HTTP::Server::Context)
+          @io = @original
+        end
+
+        # Closing the old writer would publish the discarded bytes. Drop
+        # its state and reset the buffer (or HEAD count) it already wrote.
+        def discard : Bool
+          case original = @original
+          when HTTP::Server::Response::Output, Kemal::HeadRequestHandler::NullIO
+            original.reset
+          else
+            return false
+          end
+          @io = original
+          @decided = false
+          true
         end
 
         def read(slice : Bytes) : NoReturn
@@ -71,6 +87,10 @@ module Kemal::HTTP2
           Kemal::Utils.append_vary(headers, "Accept-Encoding")
           # A 206 already describes byte offsets in the selected representation.
           return unless writing && !response.status_code.in?(206, 304)
+          # send_file sets a range policy and known size for stored bytes.
+          # Its HEAD fast path uses that size without writing to this IO.
+          return if headers.has_key?("Accept-Ranges") && headers.has_key?("Content-Length")
+
           accept = @context.request.headers["Accept-Encoding"]?
           coding = Kemal::Utils.select_content_coding(accept, {"gzip", "deflate"})
           return unless coding && coding != "identity"
@@ -78,8 +98,13 @@ module Kemal::HTTP2
           headers.delete("Content-Length")
           Kemal::Utils.set_content_coding(headers, coding)
           @io = case coding
-                when "gzip" then Compress::Gzip::Writer.new(@io, sync_close: true)
-                else             Compress::Zlib::Writer.new(@io, sync_close: true)
+                when "gzip"
+                  # A strong ETag must describe the same bytes across requests.
+                  writer = Compress::Gzip::Writer.new(@io, sync_close: true)
+                  writer.header.modification_time = Time.unix(0)
+                  writer
+                else
+                  Compress::Zlib::Writer.new(@io, sync_close: true)
                 end
         end
       end
