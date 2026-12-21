@@ -33,6 +33,7 @@ module Kemal::HTTP2
         end
       {% end %}
       headers.delete("ETag")
+      headers.delete("Last-Modified")
       headers.delete("Content-Length")
       # A failed download must not turn the error page into an attachment.
       headers.delete("Content-Disposition")

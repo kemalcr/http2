@@ -75,8 +75,10 @@ export default async function responses({ session, h1, h2, withoutZlib }) {
     const decode = coding === "gzip" ? gunzipSync : inflateSync;
     assert.equal((encoded ? decode(body) : body).toString(), "final");
     assert.equal(headers.etag, undefined);
+    assert.equal(headers["last-modified"], undefined);
     const head = await h2("/replace-body", "HEAD", undefined, undefined, accept);
     assert.equal(head.headers.etag, undefined);
+    assert.equal(head.headers["last-modified"], undefined);
     assert.equal(head.headers["content-encoding"], headers["content-encoding"]);
     assert.equal(head.headers["content-length"], String(body.length));
   }
@@ -103,11 +105,13 @@ export default async function responses({ session, h1, h2, withoutZlib }) {
   assert.equal(replaced.status, 500);
   assert.equal(replaced.headers["x-request-id"], "kept");
   assert.equal(replaced.headers.etag, undefined);
+  assert.equal(replaced.headers["last-modified"], undefined);
   assert.equal(replaced.headers["content-encoding"], undefined);
   assert.equal(replaced.data, errorPage.data);
   const head = await h2("/buffered-error", "HEAD");
   assert.equal(head.status, 500);
   assert.equal(head.headers.etag, undefined);
+  assert.equal(head.headers["last-modified"], undefined);
   assert.equal(head.data, "");
   assert.equal(head.headers["content-encoding"], undefined);
   assert.equal(head.headers["content-length"], String(Buffer.byteLength(errorPage.data)));
