@@ -97,7 +97,7 @@ end
 ```
 
 A stream may carry multiple [103 responses](https://www.rfc-editor.org/rfc/rfc8297.html#section-2).
-A route that tries to finish with any 1xx status, including HTTP/1.1's
+A route that finishes with a 1xx or 600–999 status, including
 101 Switching Protocols, gets an empty 500 and a server warning. Use the
 helper for hints. The server handles 100 Continue automatically.
 
@@ -261,7 +261,10 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   as `Host`. See [RFC 9113 §8.3.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3.1).
 - For requests with an open body and `Expect: 100-continue`, the session
   sends an interim 100 response before the handler reads the upload.
+  Repeated `100-continue` expectations yield a single 100 response.
   Unsupported expectations receive a final 417 response.
+- Final HTTP/2 responses include a `Date` field even when the response
+  bypasses Kemal's middleware. An existing date is preserved.
 - The dedicated context excludes SSLv3, TLS 1.0 and TLS 1.1 for both
   protocols. It disables compression and requests the OpenSSL
   no-renegotiation option where supported. Stricter version settings are

@@ -22,13 +22,13 @@ export default async function hints({ session, h1, h2 }) {
   assert.equal(hintedBody, "ready");
   assert.equal((await h1("/hints")).data, "ready");
 
-  for (const status of [100, 101, 103]) {
+  for (const status of [100, 101, 103, 600, 999]) {
     const bad = session.request({ ":path": "/invalid-final/" + status });
     bad.on("headers", () => assert.fail("Unexpected interim response"));
     const [fields] = await once(bad, "response");
     assert.equal(fields[":status"], 500);
     assert.equal(fields["x-discard"], undefined);
-    assert.equal(fields["content-length"], "0");
+    assert.equal(fields["content-length"], "0", String(status));
     for await (const chunk of bad) assert.fail("Unexpected body of " + chunk.length + " bytes");
     assert.equal(bad.rstCode, 0);
   }

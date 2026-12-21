@@ -4,7 +4,13 @@ get "/headers" do |env|
   env.response.headers["Keep-Alive"] = "timeout=5"
   env.response.headers["X-Public"] = "keep"
   env.response.cookies["session"] = HTTP::Cookie.new("session", "hello")
+  env.response.headers["Date"] = "Wed, 21 Oct 2015 07:28:00 GMT"
   "ok"
+end
+
+get "/direct-status" do |env|
+  env.response.respond_with_status(201)
+  ""
 end
 
 Integration.after_scenario("headers") do |server|
