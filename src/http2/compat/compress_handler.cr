@@ -98,8 +98,13 @@ module Kemal::HTTP2
           headers.delete("Content-Length")
           Kemal::Utils.set_content_coding(headers, coding)
           @io = case coding
-                when "gzip" then Compress::Gzip::Writer.new(@io, sync_close: true)
-                else             Compress::Zlib::Writer.new(@io, sync_close: true)
+                when "gzip"
+                  # A strong ETag must describe the same bytes across requests.
+                  writer = Compress::Gzip::Writer.new(@io, sync_close: true)
+                  writer.header.modification_time = Time.unix(0)
+                  writer
+                else
+                  Compress::Zlib::Writer.new(@io, sync_close: true)
                 end
         end
       end

@@ -68,6 +68,11 @@ export default async function assets({ session, h2, withoutZlib }) {
       const parts = [];
       for await (const part of stream) parts.push(part);
       const body = Buffer.concat(parts);
+      if (coding === "gzip") {
+        assert.equal(headers.etag, '"page-v1-gzip"');
+        // MTIME must be independent of the request's wall clock.
+        assert.equal(body.readUInt32LE(4), 0);
+      }
       const decode = coding === "gzip" ? gunzipSync : inflateSync;
       assert.equal((coding ? decode(body) : body).toString(), text);
       const head = await h2("/dynamic", "HEAD", undefined, undefined, { "accept-encoding": accept });

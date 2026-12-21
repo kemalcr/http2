@@ -21,6 +21,7 @@ get "/asset" do |env|
 end
 
 get "/dynamic" do |env|
+  env.response.headers["ETag"] = %("page-v1")
   env.response.headers["Vary"] = "Origin"
   env.response.flush if env.params.query["flush"]?
   "Hello World!" * 500
