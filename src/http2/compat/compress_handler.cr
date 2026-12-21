@@ -6,6 +6,13 @@ module Kemal::HTTP2
       response = context.response
       original = response.output
       begin
+        {% unless flag?(:without_zlib) %}
+          if response.is_a?(Kemal::HTTP2::Response)
+            response.output = EncodedOutput.new(original, context)
+            call_next(context)
+            return
+          end
+        {% end %}
         super
       rescue ex
         unless response.headers_sent? || response.closed?
@@ -17,5 +24,65 @@ module Kemal::HTTP2
         raise ex
       end
     end
+
+    {% unless flag?(:without_zlib) %}
+      # Decide at the first write, after the route selects a status and
+      # representation. HEAD uses the same writer over Kemal's byte counter.
+      private class EncodedOutput < IO
+        @decided = false
+
+        def initialize(@io : IO, @context : HTTP::Server::Context)
+        end
+
+        def read(slice : Bytes) : NoReturn
+          raise IO::Error.new("Response bodies are write only")
+        end
+
+        def write(slice : Bytes) : Nil
+          return if slice.empty?
+          select_coding(writing: true) unless @decided
+          @io.write(slice)
+        end
+
+        def flush : Nil
+          # An early GET flush commits identity. Match that choice on HEAD
+          # even though its headers wait for the final byte count.
+          select_coding unless @decided
+          @io.flush
+        end
+
+        def close : Nil
+          select_coding unless @decided
+          @io.close
+        end
+
+        def closed? : Bool
+          @io.closed?
+        end
+
+        private def select_coding(*, writing = false)
+          @decided = true
+          response = @context.response
+          headers = response.headers
+          return if response.headers_sent? || headers.has_key?("Content-Encoding")
+          return if response.status_code.in?(204, 205)
+
+          # Vary also applies to identity responses and cache validation.
+          Kemal::Utils.append_vary(headers, "Accept-Encoding")
+          # A 206 already describes byte offsets in the selected representation.
+          return unless writing && !response.status_code.in?(206, 304)
+          accept = @context.request.headers["Accept-Encoding"]?
+          coding = Kemal::Utils.select_content_coding(accept, {"gzip", "deflate"})
+          return unless coding && coding != "identity"
+
+          headers.delete("Content-Length")
+          Kemal::Utils.set_content_coding(headers, coding)
+          @io = case coding
+                when "gzip" then Compress::Gzip::Writer.new(@io, sync_close: true)
+                else             Compress::Zlib::Writer.new(@io, sync_close: true)
+                end
+        end
+      end
+    {% end %}
   end
 end
