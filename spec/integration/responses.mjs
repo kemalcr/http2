@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { gunzipSync, inflateSync } from "node:zlib";
 
 export default async function responses({ session, h1, h2, withoutZlib }) {
   // A flushed response with no body can finish while a sibling waits for credit.
@@ -61,6 +62,25 @@ export default async function responses({ session, h1, h2, withoutZlib }) {
   assert.equal((await h2("/")).data, "HTTP/2.0");
   console.log("Streamed a fixed body and isolated a failed response");
 
+  // Explicit replacement happens inside the compressor, before it unwinds.
+  for (const coding of ["identity", "gzip", "deflate"]) {
+    const accept = { "accept-encoding": coding };
+    const stream = session.request({ ":path": "/replace-body", ...accept });
+    const [headers] = await once(stream, "response");
+    const parts = [];
+    for await (const part of stream) parts.push(part);
+    const body = Buffer.concat(parts);
+    const encoded = process.env.SPEC_GZIP && !withoutZlib && coding !== "identity";
+    assert.equal(headers["content-encoding"], encoded ? coding : undefined);
+    const decode = coding === "gzip" ? gunzipSync : inflateSync;
+    assert.equal((encoded ? decode(body) : body).toString(), "final");
+    assert.equal(headers.etag, undefined);
+    const head = await h2("/replace-body", "HEAD", undefined, undefined, accept);
+    assert.equal(head.headers.etag, undefined);
+    assert.equal(head.headers["content-encoding"], headers["content-encoding"]);
+    assert.equal(head.headers["content-length"], String(body.length));
+  }
+
   // An exception before the first flush replaces the pending gzip body.
   const errorPage = await h2("/error");
   assert.equal(errorPage.status, 500);
@@ -82,10 +102,12 @@ export default async function responses({ session, h1, h2, withoutZlib }) {
   const replaced = await h2("/buffered-error");
   assert.equal(replaced.status, 500);
   assert.equal(replaced.headers["x-request-id"], "kept");
+  assert.equal(replaced.headers.etag, undefined);
   assert.equal(replaced.headers["content-encoding"], undefined);
   assert.equal(replaced.data, errorPage.data);
   const head = await h2("/buffered-error", "HEAD");
   assert.equal(head.status, 500);
+  assert.equal(head.headers.etag, undefined);
   assert.equal(head.data, "");
   assert.equal(head.headers["content-encoding"], undefined);
   assert.equal(head.headers["content-length"], String(Buffer.byteLength(errorPage.data)));

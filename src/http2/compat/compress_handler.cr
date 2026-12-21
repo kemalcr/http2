@@ -28,10 +28,26 @@ module Kemal::HTTP2
     {% unless flag?(:without_zlib) %}
       # Decide at the first write, after the route selects a status and
       # representation. HEAD uses the same writer over Kemal's byte counter.
-      private class EncodedOutput < IO
+      class EncodedOutput < IO
         @decided = false
+        @io : IO
 
-        def initialize(@io : IO, @context : HTTP::Server::Context)
+        def initialize(@original : IO, @context : HTTP::Server::Context)
+          @io = @original
+        end
+
+        # Closing the old writer would publish the discarded bytes. Drop
+        # its state and reset the buffer (or HEAD count) it already wrote.
+        def discard : Bool
+          case original = @original
+          when HTTP::Server::Response::Output, Kemal::HeadRequestHandler::NullIO
+            original.reset
+          else
+            return false
+          end
+          @io = original
+          @decided = false
+          true
         end
 
         def read(slice : Bytes) : NoReturn

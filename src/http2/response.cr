@@ -26,6 +26,13 @@ module Kemal::HTTP2
     # length must come from the replacement, including for HEAD requests.
     def discard_unsent_body : Bool
       return false unless super
+      {% unless flag?(:without_zlib) %}
+        if (wrapper = output).is_a?(CompressHandler::EncodedOutput)
+          return false unless wrapper.discard
+          headers.delete("Content-Encoding")
+        end
+      {% end %}
+      headers.delete("ETag")
       headers.delete("Content-Length")
       # A failed download must not turn the error page into an attachment.
       headers.delete("Content-Disposition")

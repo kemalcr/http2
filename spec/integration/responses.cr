@@ -46,10 +46,19 @@ end
 
 get "/buffered-error" do |env|
   env.response.headers["X-Request-Id"] = "kept"
+  env.response.headers["ETag"] = %("draft")
   env.response.headers["Content-Encoding"] = "gzip"
   env.response.content_length = 128
   env.response.write(Bytes[0x1f, 0x8b, 0x08])
   raise "error before flush"
+end
+
+get "/replace-body" do |env|
+  response = env.response
+  response.headers["ETag"] = %("draft")
+  response.print "draft-"
+  raise "could not discard draft" unless response.discard_unsent_body
+  "final"
 end
 
 get "/no-content" do |env|
