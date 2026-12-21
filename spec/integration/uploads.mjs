@@ -15,17 +15,30 @@ async function checkCopy(session, size, seed) {
 
 export default async function uploads({ session, h2 }) {
   // Do not send the first DATA until the server gives permission.
-  const waiting = session.request({ ":method": "POST", ":path": "/echo", expect: "100-continue" });
-  const [interim] = await once(waiting, "headers");
-  assert.equal(interim[":status"], 100);
-  waiting.end("continued");
-  const [final] = await once(waiting, "response");
-  assert.equal(final[":status"], 200);
-  let echoed = "";
-  for await (const part of waiting) echoed += part;
-  assert.equal(echoed, "continued");
-  const unsupported = await h2("/echo", "POST", "", undefined, { expect: "custom-expectation" });
-  assert.equal(unsupported.status, 417);
+  for (const expect of ["100-continue", "100-Continue, 100-continue", "100-continue,"]) {
+    const waiting = session.request({ ":method": "POST", ":path": "/echo", expect });
+    const hints = [];
+    waiting.on("headers", fields => {
+      hints.push(fields[":status"]);
+      if (hints.length === 1) waiting.end("continued");
+    });
+    const [final] = await once(waiting, "response");
+    assert.equal(final[":status"], 200);
+    assert.deepEqual(hints, [100]);
+    let echoed = "";
+    for await (const part of waiting) echoed += part;
+    assert.equal(echoed, "continued");
+  }
+  for (const expect of ["custom-expectation", "100-continue, custom-expectation"]) {
+    const unsupported = await h2("/echo", "POST", "", undefined, { expect });
+    assert.equal(unsupported.status, 417);
+  }
+  const empty = session.request({ ":method": "POST", ":path": "/echo", expect: "," });
+  empty.on("headers", () => assert.fail("Unexpected interim response for an empty list"));
+  empty.end("body");
+  const [reply] = await once(empty, "response");
+  assert.equal(reply[":status"], 200);
+  empty.resume();
   console.log("100 Continue and final response handling passed");
 
   // The second request runs after the first response has ended on the wire.

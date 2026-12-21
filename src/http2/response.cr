@@ -51,9 +51,9 @@ module Kemal::HTTP2
 
     # :nodoc:
     def write_headers
-      # A route cannot finish with a 1xx, including HTTP/1-only 101. This
-      # also covers respond_with_status and writes bypassing the buffer.
-      if status.informational?
+      # RFC 9110 §15. Only 200 through 599 can be final responses,
+      # including when a handler bypasses the output buffer.
+      unless (200..599).includes?(status_code)
         Kemal::Log.warn { "Invalid final HTTP/2 status #{status_code}" }
         body_output.discard_body
         headers.clear

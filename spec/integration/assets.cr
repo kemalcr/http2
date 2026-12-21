@@ -19,3 +19,9 @@ get "/asset" do |env|
   end
   ""
 end
+
+get "/dynamic" do |env|
+  env.response.headers["Vary"] = "Origin"
+  env.response.flush if env.params.query["flush"]?
+  "Hello World!" * 500
+end

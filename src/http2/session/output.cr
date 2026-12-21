@@ -14,6 +14,11 @@ module Kemal::HTTP2
     end
 
     private def respond(event : Headers)
+      # Direct replies (e.g. 417) bypass Kemal's Date middleware and
+      # respond_with_status clears its headers. Preserve an existing date.
+      unless event.interim || event.fields.any? { |name, _| name == "date" }
+        event.fields << {"date", HTTP.format_time(Time.utc)}
+      end
       # Both submission APIs copy the field bytes before returning.
       fields = event.fields.map do |name, value|
         LibKemalH2::Field.new(name: name.to_unsafe, namelen: name.bytesize,

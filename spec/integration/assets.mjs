@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { gunzipSync } from "node:zlib";
+import { gunzipSync, inflateSync } from "node:zlib";
 
 export default async function assets({ session, h2, withoutZlib }) {
   const asset = "0123456789abcdef".repeat(8192);
@@ -8,6 +8,16 @@ export default async function assets({ session, h2, withoutZlib }) {
   assert.equal(range.status, 206);
   assert.equal(range.headers["content-range"], "bytes 101-70104/131072");
   assert.equal(range.data, asset.slice(101, 70105));
+  for (const coding of ["gzip", "deflate"]) {
+    const part = await h2("/asset", "GET", undefined, undefined, {
+      range: "bytes=1-4", "accept-encoding": coding,
+    });
+    assert.equal(part.status, 206);
+    assert.equal(part.headers["content-range"], "bytes 1-4/131072");
+    assert.equal(part.headers["content-encoding"], undefined);
+    assert.equal(part.headers["content-length"], "4");
+    assert.equal(part.data, "1234");
+  }
   const errorPage = await h2("/error");
   for (const fields of [{}, { range: "bytes=1-4" }, { range: "bytes=150000-" }]) {
     const failed = await h2("/failed-download", "GET", undefined, undefined, fields);
@@ -35,6 +45,35 @@ export default async function assets({ session, h2, withoutZlib }) {
   } else {
     assert.equal(fields["content-encoding"], "gzip");
     assert.equal(gunzipSync(bytes).toString(), asset);
+  }
+  if (process.env.SPEC_GZIP && !withoutZlib) {
+    const text = "Hello World!".repeat(500);
+    for (const [accept, coding] of [
+      ["gzip;q=0, identity;q=1", undefined],
+      ["gzip;q=0, deflate;q=1", "deflate"],
+      ["deflate;q=0.5, gzip", "gzip"],
+    ]) {
+      const stream = session.request({ ":path": "/dynamic", "accept-encoding": accept });
+      const [headers] = await once(stream, "response");
+      assert.equal(headers["content-encoding"], coding);
+      assert.equal(headers.vary, "Origin, Accept-Encoding");
+      const parts = [];
+      for await (const part of stream) parts.push(part);
+      const body = Buffer.concat(parts);
+      const decode = coding === "gzip" ? gunzipSync : inflateSync;
+      assert.equal((coding ? decode(body) : body).toString(), text);
+      const head = await h2("/dynamic", "HEAD", undefined, undefined, { "accept-encoding": accept });
+      assert.equal(head.headers["content-encoding"], coding);
+      assert.equal(head.headers["content-length"], String(body.length));
+    }
+    const accept = { "accept-encoding": "gzip" };
+    const get = await h2("/dynamic?flush=1", "GET", undefined, undefined, accept);
+    const head = await h2("/dynamic?flush=1", "HEAD", undefined, undefined, accept);
+    assert.equal(get.data, text);
+    assert.equal(get.headers.vary, "Origin, Accept-Encoding");
+    assert.equal(get.headers["content-encoding"], undefined);
+    assert.equal(head.headers["content-encoding"], undefined);
+    assert.equal(head.headers["content-length"], String(Buffer.byteLength(get.data)));
   }
   console.log("Kemal file ranges, HEAD and content encoding passed");
 }

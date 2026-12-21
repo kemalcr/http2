@@ -5,6 +5,14 @@ import { constants } from "node:http2";
 export default async function headers({ session, h2 }) {
   const { headers } = await h2("/headers");
   assert.equal(headers["x-public"], "keep");
+  assert.equal(headers.date, "Wed, 21 Oct 2015 07:28:00 GMT");
+  const direct = await h2("/direct-status");
+  assert.equal(direct.status, 201);
+  const rejected = await h2("/echo", "POST", "", undefined, { expect: "unknown" });
+  assert.equal(rejected.status, 417);
+  for (const response of [direct, rejected]) {
+    assert.equal(new Date(response.headers.date).toUTCString(), response.headers.date);
+  }
   assert.match(headers["set-cookie"][0], /^session=hello/);
   for (const field of ["connection", "keep-alive", "x-local", "transfer-encoding"]) {
     assert.equal(headers[field], undefined);

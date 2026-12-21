@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 
-export default async function responses({ session, h1, h2 }) {
+export default async function responses({ session, h1, h2, withoutZlib }) {
   // A flushed response with no body can finish while a sibling waits for credit.
   const initialWindowSize = session.localSettings.initialWindowSize;
   session.settings({ initialWindowSize: 0 });
@@ -29,6 +29,9 @@ export default async function responses({ session, h1, h2 }) {
   assert.equal(cached.status, 304);
   assert.equal(cached.headers["content-length"], "42");
   assert.equal(cached.data, "");
+  if (process.env.SPEC_GZIP && !withoutZlib) {
+    assert.equal(cached.headers.vary, "Accept-Encoding");
+  }
   console.log("Bodyless responses preserve only applicable length metadata");
 
   const pending = session.request({ ":path": "/flush-headers" });
