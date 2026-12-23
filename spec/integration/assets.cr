@@ -2,6 +2,7 @@ get "/failed-download" do |env|
   File.tempfile("kemal-download", ".txt") do |file|
     file << "partial download"
     file.flush
+    env.response.headers["Content-Location"] = "/reports/old.txt"
     send_file(env, file.path, filename: "report.txt")
     raise "failed before sending the file"
   ensure

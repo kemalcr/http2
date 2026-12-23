@@ -45,7 +45,9 @@ module Kemal::HTTP2
       headers.delete("Last-Modified")
       DIGEST_FIELDS.each { |name| headers.delete(name) }
       headers.delete("Content-Length")
-      # A failed download must not turn the error page into an attachment.
+      # A replacement page has its own location and range policy.
+      headers.delete("Content-Location")
+      headers.delete("Accept-Ranges")
       headers.delete("Content-Disposition")
       headers.delete("Content-Range") unless status_code == 416
       # Drop the old coding unless an installed output wrapper can still
