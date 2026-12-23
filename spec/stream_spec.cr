@@ -2,6 +2,19 @@ require "spec"
 require "../src/http2"
 
 describe Kemal::HTTP2::Stream do
+  it "keeps the first local reset while the session still owns the stream" do
+    events = Channel(Kemal::HTTP2::Event).new(4)
+    stream = Kemal::HTTP2::Stream.new(1, events)
+    stream.reset(LibKemalH2::NO_ERROR)
+    stream.reset
+    stream.closed?.should be_true
+    expect_raises(IO::Error) { stream.write(Bytes.empty, true) }
+    expect_raises(IO::Error) { stream.submit([{":status", "200"}], true) }
+    events.close
+    events.receive.should eq(Kemal::HTTP2::Reset.new(1, LibKemalH2::NO_ERROR))
+    events.receive?.should be_nil
+  end
+
   it "recognizes both stream cancellation and connection teardown" do
     events = Channel(Kemal::HTTP2::Event).new(1)
     stream = Kemal::HTTP2::Stream.new(1, events)

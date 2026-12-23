@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
+import { constants } from "node:http2";
 import { gunzipSync, inflateSync } from "node:zlib";
 
 export default async function responses({ session, h1, h2, withoutZlib }) {
@@ -70,6 +71,21 @@ export default async function responses({ session, h1, h2, withoutZlib }) {
   const [failure] = await once(partial, "error");
   assert.equal(failure.code, "ERR_HTTP2_STREAM_ERROR");
   assert.equal(partial.rstCode, 2);
+  // A route can close its own output. Kemal may handle the resulting
+  // exception after the stdlib has already marked the buffer closed.
+  for (const path of ["/partial-close/empty", "/partial-close/short", "/partial-close/long", "/short-file"]) {
+    const broken = session.request({ ":path": path });
+    const [headers] = await once(broken, "response");
+    assert.equal(headers[":status"], 200);
+    assert.equal(headers["content-length"], path === "/short-file" ? "32768" : "6");
+    let failure;
+    broken.on("error", error => { failure = error; });
+    broken.resume();
+    await new Promise(resolve => broken.once("close", resolve));
+    assert.equal(broken.rstCode, constants.NGHTTP2_INTERNAL_ERROR, path);
+    assert.equal(failure?.code, "ERR_HTTP2_STREAM_ERROR");
+    assert.equal((await h2("/partial-close/exact")).data, "abcdef");
+  }
   assert.equal((await h2("/")).data, "HTTP/2.0");
   console.log("Streamed a fixed body and isolated a failed response");
 

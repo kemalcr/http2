@@ -218,6 +218,11 @@ module Kemal::HTTP2
           return if length.zero?
         end
         @stream.write(Bytes.empty, true) unless @finished
+      rescue ex : IO::Error
+        # The stdlib closes the buffer even if its last flush failed.
+        # Kemal can then catch the exception and skip the closed response.
+        @stream.reset if response.headers_sent?
+        raise ex
       end
     end
   end
