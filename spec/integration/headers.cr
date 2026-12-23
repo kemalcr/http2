@@ -17,9 +17,9 @@ Integration.after_scenario("headers") do |server|
   stats = server.stats
   # Both mismatched authorities and the unsupported scheme always fail.
   # The native library may also reject the initial over-budget header
-  # block before the adapter does.
+  # block, and other scenarios provoke the same error in a full run.
   errors = stats.stream_closures[:protocol_error]
-  errors.in?(3, 4).should be_true
+  errors.should be >= 3
   stats.stream_closures[:cancelled].should be >= 1
   stats.stream_closures[:no_error].should be > 0
   stats.stream_closures.clear

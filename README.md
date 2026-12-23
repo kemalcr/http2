@@ -160,6 +160,12 @@ with `Connection: close`. Neither request enters Kemal middleware.
 Include SSE, upgraded connections and application cleanup in capacity
 planning. Detached background work needs a separate limit.
 
+Each HTTP/2 connection can make the server reset up to 1,000 streams for
+protocol errors, plus 33 per second. Beyond that, the session ends with
+`ENHANCE_YOUR_CALM`. This matches the limit libnghttp2 1.57 and later
+apply by default to resets sent by the client. Refused streams, timeouts
+and application errors don't count.
+
 Timeouts must be positive. The session checks inactivity once per second.
 The listener checks the total time for TLS negotiation and HTTP/1.1 request
 heads at the same interval, so a peer sending one byte at a time can't hold
@@ -250,6 +256,7 @@ Counters start at zero for each listener. No metrics endpoint is installed.
 | `handshake_failures` | Failed TLS handshakes, including timeouts, excluding failures during shutdown. |
 | `idle_timeouts`, `stream_timeouts` | HTTP/2 sessions drained for inactivity and streams cancelled for lack of progress, respectively. |
 | `header_timeouts` | Connections closed for exceeding `headers_timeout`. |
+| `fault_limits` | HTTP/2 connections closed after provoking too many stream resets. |
 | `stream_closures` | Tracked HTTP/2 streams grouped by their final close reason. |
 
 The closure histogram is a copy. Keys are `:no_error`, `:refused`,

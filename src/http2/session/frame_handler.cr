@@ -88,6 +88,7 @@ module Kemal::HTTP2
         @server.record_stream_close(code)
         stream.done(code)
       end
+      record_fault if fault?(code)
       @activity = Kemal::HTTP2.now
     end
   end
