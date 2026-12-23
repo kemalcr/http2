@@ -5,6 +5,21 @@ import { constants } from "node:http2";
 import { gunzipSync, inflateSync } from "node:zlib";
 
 export default async function responses({ session, h1, h2, withoutZlib }) {
+  for (const mode of ["large", "flush"]) {
+    const path = "/replace-large/" + mode;
+    const fields = { "accept-encoding": "gzip" };
+    const get = await h2(path, "GET", undefined, undefined, fields);
+    assert.equal(get.data, "π".repeat(mode === "large" ? 16384 : 1) + "tail");
+    const head = await h2(path, "HEAD", undefined, undefined, fields);
+    assert.equal(head.headers["content-length"], String(Buffer.byteLength(get.data)), mode);
+    assert.equal(head.data, "");
+    for (const reply of [get, head]) {
+      assert.equal(reply.status, 200);
+      assert.equal(reply.headers["x-draft"], undefined);
+      assert.equal(reply.headers["content-encoding"], undefined);
+    }
+  }
+
   // A flushed response with no body can finish while a sibling waits for credit.
   const initialWindowSize = session.localSettings.initialWindowSize;
   session.settings({ initialWindowSize: 0 });

@@ -22,6 +22,17 @@ get "/flush-empty" do |env|
   ""
 end
 
+get "/replace-large/:mode" do |env|
+  response = env.response
+  response.headers["X-Draft"] = "old"
+  response.print "draft"
+  response.reset
+  mode = env.params.url["mode"]
+  response.print(mode == "large" ? "π" * 16_384 : "π")
+  response.flush if mode == "flush"
+  "tail"
+end
+
 get "/fixed" do |env|
   env.response.content_length = 6
   env.response.print "abc"

@@ -259,6 +259,7 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
 - On HTTP/2, an explicit `env.response.flush` can send headers and cookies
   before the first body bytes. Set the status and headers before flushing.
   `env.response.reset` clears an unsent draft, including after Early Hints.
+  On HEAD it restarts the byte count for the replacement body.
   It raises `IO::Error` once the final headers have been sent.
   HEAD, 204, 205 and 304 responses finish with headers alone.
   After flushing a header-only response, the handler can still read an

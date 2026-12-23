@@ -2,6 +2,25 @@ require "spec"
 require "../src/http2"
 
 describe Kemal::HTTP2::Response do
+  it "keeps counting HEAD output across a reset and a flush" do
+    events = Channel(Kemal::HTTP2::Event).new(4)
+    response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), true)
+    response.output = Kemal::HeadRequestHandler::NullIO.new(response)
+    response.print "draft"
+    response.reset
+    response.print "first"
+    response.flush
+    response.headers_sent?.should be_false
+    response.discard_unsent_body.should be_true
+    response.print "final" * 8192
+    response.close
+    events.close
+    headers = events.receive.as(Kemal::HTTP2::Headers)
+    headers.fields.should eq([{":status", "200"}, {"content-length", "40960"}])
+    headers.final.should be_true
+    events.receive?.should be_nil
+  end
+
   it "cannot reset a committed or closed response for another final status" do
     events = Channel(Kemal::HTTP2::Event).new(4)
     response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)

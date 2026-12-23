@@ -22,10 +22,9 @@ module Kemal::HTTP2
     def reset : Nil
       raise IO::Error.new("Headers already sent") if headers_sent?
       super
-      @head_output = nil
-      {% unless flag?(:without_zlib) %}
-        @encoded_output = nil
-      {% end %}
+      # Reset detaches middleware. HEAD still needs a fresh byte counter
+      # so a flush or a large write cannot commit the replacement early.
+      self.output = @head ? Kemal::HeadRequestHandler::NullIO.new(self) : body_output
     end
 
     def close : Nil
