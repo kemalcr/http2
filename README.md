@@ -251,6 +251,10 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   HEAD, 204, 205 and 304 responses finish with headers alone.
   After flushing a header-only response, the handler can still read an
   ongoing upload until it closes the response or returns.
+- HTTP/2 sends a single `Content-Length` when repeated values agree.
+  An invalid or conflicting length, or a body size mismatch detected
+  before headers are sent, produces an empty 500 response. A length
+  mismatch detected during streaming resets the affected stream.
 - With Kemal's `gzip true`, HTTP/2 negotiates gzip, deflate or identity
   using Kemal's quality values and preserves existing `Vary` fields.
   Dynamic compression skips pre-encoded bodies, 206 responses and

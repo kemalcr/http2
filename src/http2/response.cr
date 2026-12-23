@@ -59,28 +59,30 @@ module Kemal::HTTP2
 
     # :nodoc:
     def write_headers
-      # RFC 9110 §15. Only 200 through 599 can be final responses,
-      # including when a handler bypasses the output buffer.
-      unless (200..599).includes?(status_code)
-        Kemal::Log.warn { "Invalid final HTTP/2 status #{status_code}" }
-        body_output.discard_body
-        headers.clear
-        self.status_code = 500
-        self.content_length = 0
-      end
       # The stdlib infers a length from the output buffer on close. A 205
       # discards that buffer. HEAD and 304 may describe a representation.
       headers.delete("Content-Length") if status.no_content? || status.reset_content?
       # Kemal 1.15 can discard a 416 body before setting the replacement
       # status. Check the final status even when the handler flushes early.
       headers.delete("Content-Range") unless status_code.in?(206, 416)
-      fields = fields_for(status_code.to_s, headers)
-      # Middleware can still edit the header map after a flush. Validate
-      # writes against the length sent in the final HEADERS block.
+      # Only 200 through 599 can be final responses.
+      fields = if (200..599).includes?(status_code)
+                 fields_for(status_code.to_s, headers)
+               else
+                 invalid_response("status #{status_code}")
+               end
       body = body_output
-      body.declared_length = fields.find { |name, _| name == "content-length" }.try { |field| field[1].to_i64? }
       mark_headers_written
       @stream.submit(fields, body.bodyless? || body.declared_length == 0, keep_input: !body.ending?)
+    end
+
+    private def invalid_response(reason)
+      Kemal::Log.warn { "Invalid final HTTP/2 #{reason}" }
+      body_output.discard_body
+      headers.clear
+      self.status_code = 500
+      self.content_length = 0
+      [{":status", "500"}, {"content-length", "0"}]
     end
 
     private def fields_for(code, headers, *, interim = false)
@@ -90,16 +92,40 @@ module Kemal::HTTP2
         name = name.downcase
         next if name.starts_with?(':') || CONNECTION_FIELDS.includes?(name)
         next if nominated.try &.includes?(name)
-        next if interim && name == "content-length"
-        values.each { |value| fields << {name, value.strip(" \t")} }
+        if name == "content-length"
+          next if interim
+          return invalid_response("Content-Length") unless length = parse_length(values)
+          # Middleware can edit the header map after a flush. Check writes
+          # against the single length actually sent in the final HEADERS.
+          return invalid_response("Content-Length") unless body_output.declare_length(length)
+          fields << {name, length.to_s}
+        else
+          values.each { |value| fields << {name, value.strip(" \t")} }
+        end
       end
       fields
+    end
+
+    # A repeated length may also have been folded into a comma list.
+    # Every member must contain the same nonnegative decimal length.
+    private def parse_length(values) : Int64?
+      length = nil
+      values.each do |line|
+        line.split(',') do |member|
+          value = member.strip(" \t")
+          return if value.starts_with?('+') || value.starts_with?('-')
+          return unless n = value.to_i64?(whitespace: false)
+          return if length && length != n
+          length = n
+        end
+      end
+      length
     end
 
     # Retain stdlib buffering, cookie handling and reset. Only a single
     # response block per stream may be outstanding, even for a large file.
     private class Body < HTTP::Server::Response::Output
-      property declared_length : Int64?
+      getter declared_length : Int64?
       getter? ending = false
       @finished = false
       @written = 0_i64
@@ -116,15 +142,27 @@ module Kemal::HTTP2
         @discard_body = true
       end
 
+      # On a buffered close the entire body is known before HEADERS.
+      # A direct write only sets a lower bound. HEAD and 304 can
+      # describe a representation without sending it.
+      def declare_length(length : Int64) : Bool
+        unless bodyless?
+          return false if @written > length
+          return false if @ending && @out_count != length
+        end
+        @declared_length = length
+        true
+      end
+
       def bodyless? : Bool
         status = response.status
         @discard_body || status.no_content? || status.reset_content? || status.not_modified?
       end
 
       private def unbuffered_write(slice : Bytes) : Nil
+        @written += slice.size
         ensure_headers_written
         return if bodyless?
-        @written += slice.size
         if length = @declared_length
           raise IO::Error.new("Body exceeds Content-Length") if @written > length
           raise IO::Error.new("Incomplete response") if @ending && @written != length

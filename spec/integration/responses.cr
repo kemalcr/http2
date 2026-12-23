@@ -27,6 +27,23 @@ get "/fixed" do |env|
   "def"
 end
 
+get "/declared/:mode" do |env|
+  case env.params.url["mode"]
+  when "direct"
+    env.response.content_length = 0
+    "x" * 32_768
+  when "buffered"
+    env.response.content_length = 4
+    "abc"
+  when "conflict"
+    env.response.headers["Content-Length"] = ["3", "4"]
+    "abc"
+  else
+    env.response.headers["Content-Length"] = ["3", "3"]
+    "abc"
+  end
+end
+
 get "/late-length/:mode" do |env|
   response = env.response
   response.content_length = 6 if env.params.url["mode"] == "fixed"

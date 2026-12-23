@@ -54,6 +54,16 @@ export default async function responses({ session, h1, h2, withoutZlib }) {
   }
 
   assert.equal((await h2("/fixed")).data, "abcdef");
+  for (const mode of ["direct", "buffered", "conflict"]) {
+    const reply = await h2("/declared/" + mode);
+    assert.equal(reply.status, 500, mode);
+    assert.equal(reply.headers["content-length"], "0");
+    assert.equal(reply.data, "");
+  }
+  const repeated = await h2("/declared/repeated");
+  assert.equal(repeated.headers["content-length"], "3");
+  assert.equal(repeated.data, "abc");
+
   const partial = session.request({ ":path": "/partial" });
   partial.resume();
   const [failure] = await once(partial, "error");
