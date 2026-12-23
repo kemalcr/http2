@@ -287,7 +287,8 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   `Accept-Ranges`. Set metadata for the replacement after the discard succeeds.
 - When middleware wraps `env.response.output` with a forwarding IO such as
   `IO::MultiWriter`, closing the HTTP/2 response also finishes the underlying
-  output. Discarding a draft resets the adapter's buffers and HEAD count.
+  output. Discarding a draft resets the adapter's buffers and HEAD count
+  and removes the old content coding when the IO forwards bytes directly.
   Middleware owns any copies or buffered bytes it keeps in its own IO.
 - The adapter trims leading and trailing spaces and horizontal tabs from
   each outgoing field value. It preserves internal whitespace and repeated
@@ -315,8 +316,9 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   and any alternate SNI contexts against
   [RFC 9113 §9.2](https://www.rfc-editor.org/rfc/rfc9113.html#section-9.2).
   The adapter leaves the application's cipher list unchanged. The
-  adapter depends on Crystal's socket BIO, request processor and response
-  internals. Recheck both protocols when changing the compiler or TLS stack.
+  adapter depends on Crystal's socket BIO, request processor, `IO::MultiWriter`
+  and response internals. Recheck both protocols when changing the compiler
+  or TLS stack.
 - HTTP/2 support excludes h2c, CONNECT tunnels, WebSockets over HTTP/2,
   server push and application access to trailers. Use one writer per
   response. Keep protocol upgrades on HTTP/1.1.

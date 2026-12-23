@@ -6,6 +6,7 @@ export default async function wrappers({ session, h2, withoutZlib }) {
   const observed = {
     forward: "draftfinal", discard: "draftfinal", reset: "draft",
     inner: "draftfinal", outer: "draftfinal",
+    "inner-encoded": "draftfinal",
   };
   for (const mode of ["implicit", "explicit", "flush", ...Object.keys(observed)]) {
     const path = "/wrapped/" + mode;
@@ -31,6 +32,21 @@ export default async function wrappers({ session, h2, withoutZlib }) {
       assert.equal(head.headers["content-length"], String(body.length));
       assert.equal(head.data, "");
     }
+  }
+
+  if (!withoutZlib) {
+    const path = "/application-encoder";
+    const fields = { "accept-encoding": "gzip" };
+    const stream = session.request({ ":path": path, ...fields });
+    const [headers] = await once(stream, "response");
+    const chunks = [];
+    for await (const chunk of stream) chunks.push(chunk);
+    const bytes = Buffer.concat(chunks);
+    assert.equal(headers["content-encoding"], "gzip");
+    assert.equal(gunzipSync(bytes).toString(), "final");
+    const head = await h2(path, "HEAD", undefined, undefined, fields);
+    assert.equal(head.headers["content-encoding"], "gzip");
+    assert.equal(head.headers["content-length"], String(bytes.length));
   }
 
   // On error, gzip restores the middleware's IO before Kemal renders the 500.

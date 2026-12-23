@@ -112,6 +112,9 @@ describe Kemal::HTTP2::Response do
     response.discard_unsent_body.should be_true
     response.headers["Content-Length"]?.should be_nil
     response.headers["Content-Encoding"].should eq("gzip")
+    response.output = IO::MultiWriter.new(response.output, IO::Memory.new)
+    response.discard_unsent_body.should be_true
+    response.headers["Content-Encoding"].should eq("gzip")
   end
 
   it "keeps the committed length when buffered output can no longer be discarded" do

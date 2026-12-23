@@ -51,11 +51,11 @@ module Kemal::HTTP2
     # length must come from the replacement, including for HEAD requests.
     def discard_unsent_body : Bool
       return false unless super
+      remove_coding = false
       {% unless flag?(:without_zlib) %}
         if encoder = @encoded_output
-          remove_coding = encoder.same?(output) || encoder.encoded?
+          remove_coding = encoder.encoded?
           return false unless encoder.discard
-          headers.delete("Content-Encoding") if remove_coding
         end
       {% end %}
       @head_output.try &.reset unless output.is_a?(Kemal::HeadRequestHandler::NullIO)
@@ -71,7 +71,7 @@ module Kemal::HTTP2
       headers.delete("Content-Range") unless status_code == 416
       # Drop the old coding unless an installed output wrapper can still
       # encode the replacement as it is written.
-      if output.is_a?(Body) || output.is_a?(Kemal::HeadRequestHandler::NullIO)
+      if remove_coding || forwards_to_adapter?(output)
         headers.delete("Content-Encoding")
       end
       true

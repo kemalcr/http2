@@ -37,6 +37,16 @@ module Kemal::HTTP2
       @original_output.as(Body)
     end
 
+    # MultiWriter forwards the same bytes to every destination. A copy
+    # through an application encoder can still require its own coding.
+    private def forwards_to_adapter?(io : IO) : Bool
+      return true if io.same?(body_output) || io.same?(@head_output)
+      {% unless flag?(:without_zlib) %}
+        return true if io.same?(@encoded_output)
+      {% end %}
+      io.is_a?(IO::MultiWriter) && io.@writers.any? { |writer| forwards_to_adapter?(writer) }
+    end
+
     private def mark_headers_written
       @wrote_headers = true
     end
