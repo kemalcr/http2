@@ -513,7 +513,8 @@ log is cumulative allocation since startup. It can grow even if memory
 is reused. The drain summary reports the change in that counter from
 baseline through the last drain divided by the number of rounds as
 `meanAllocatedPerRoundKiB`. Each drain checks that all 3,007 streams per
-round closed.
+round closed. The reporter checks sample order and resource counts before
+printing a summary, including rounds outside the median windows.
 
 To check how long closed sessions remain reachable, run a separate
 profile with `TRACK_SESSIONS=1`. The fixture keeps weak references to
