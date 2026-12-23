@@ -41,7 +41,6 @@ module Kemal::HTTP2
 
     getter raw : IO
     @input : LibCrypto::Bio*
-    @buffer = Bytes.new(16_384)
 
     # Interrupt a pending handshake through the underlying IO. Only the
     # connection fiber may call SSL_accept or SSL_shutdown on the TLS object.
@@ -81,15 +80,28 @@ module Kemal::HTTP2
       LibKemalTLS.set_input(@socket.@ssl, @input)
     end
 
+    def receive(input : SocketInput, &)
+      # The memory BIO copies the ciphertext before SSL_read writes to the
+      # same storage. A short read can complete a much larger TLS record.
+      buffer = input.buffer
+      raise ArgumentError.new("Expected a writable socket buffer") if buffer.read_only?
+      receive(input.buffer[0, input.size], buffer) { |bytes| yield bytes }
+    end
+
+    # Callers passing a borrowed slice retain its contents.
     def receive(encrypted : Bytes, &)
+      receive(encrypted, Bytes.new(16_384)) { |bytes| yield bytes }
+    end
+
+    private def receive(encrypted, buffer, &)
       unless LibKemalTLS.write(@input, encrypted, encrypted.size) == encrypted.size
         raise IO::Error.new("Failed to buffer TLS record")
       end
       loop do
         LibKemalTLS.clear_errors
-        n = LibSSL.ssl_read(@socket.@ssl, @buffer, @buffer.size)
+        n = LibSSL.ssl_read(@socket.@ssl, buffer, buffer.size)
         if n > 0
-          yield @buffer[0, n]
+          yield buffer[0, n]
         else
           case LibSSL.ssl_get_error(@socket.@ssl, n)
           when .want_read?   then return

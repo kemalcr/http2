@@ -46,7 +46,7 @@ module Kemal::HTTP2
           break
         when event = @events.receive
           break if event.is_a?(SocketEOF)
-          @transport.receive(event) { } if event.is_a?(Bytes)
+          @transport.receive(event) { } if event.is_a?(SocketInput)
         when timeout(remaining)
           break
         end

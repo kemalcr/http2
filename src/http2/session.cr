@@ -79,7 +79,7 @@ module Kemal::HTTP2
         buffer = Bytes.new(capacity)
         n = raw.read(buffer)
         break if n == 0
-        @events.send(buffer[0, n])
+        @events.send(SocketInput.new(buffer, n))
         capacity = 16_384 if n == capacity
       end
     rescue IO::Error | Channel::ClosedError
@@ -92,7 +92,7 @@ module Kemal::HTTP2
 
     private def handle(event)
       case event
-      when Bytes
+      when SocketInput
         @activity = Kemal::HTTP2.now
         @transport.receive(event) do |bytes|
           @input.feed(bytes) do |part, payload_size|

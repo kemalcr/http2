@@ -41,7 +41,7 @@ private def check_timeouts(context, cert)
   end
 end
 
-private def with_transport(server, cert, protocol, buffered, &)
+private def with_transport(server, cert, protocol, buffered, payload = Bytes.empty, &)
   client = OpenSSL::SSL::Context::Client.new
   client.ca_certificates = cert
   client.alpn_protocol = protocol if protocol
@@ -54,6 +54,10 @@ private def with_transport(server, cert, protocol, buffered, &)
       spawn do
         begin
           tls = OpenSSL::SSL::Socket::Client.new(peer, client, sync_close: true, hostname: "localhost")
+          unless payload.empty?
+            tls.write(payload)
+            tls.flush
+          end
           byte = tls.read_byte
           tls.close
           result.send(byte)
@@ -79,6 +83,37 @@ private def with_transport(server, cert, protocol, buffered, &)
       received
     end
   end
+end
+
+private def check_fragmented_input(server, cert)
+  payload = Bytes.new(32_769) { |i| (i % 251).to_u8 }
+  first = with_transport(server, cert, "h2", true, payload) do |socket, raw|
+    transport = Kemal::HTTP2::Transport.new(socket)
+    received = IO::Memory.new
+    expect_raises(ArgumentError) do
+      transport.receive(Kemal::HTTP2::SocketInput.new("x".to_slice, 1)) { }
+    end
+    prefix = Bytes.new(1)
+    raw.read_fully(prefix)
+    original = prefix.dup
+    transport.receive(prefix) { fail "A single record byte produced plaintext" }
+    prefix.should eq(original)
+    # Split records across multiple socket reads. The unused tail must stay
+    # out of the BIO, but a short final read can unlock a full TLS record.
+    buffer = Bytes.new(4096, 0xff_u8)
+    while received.size < payload.size
+      count = raw.read(buffer[0, 997])
+      count.should be > 0
+      transport.receive(Kemal::HTTP2::SocketInput.new(buffer, count)) do |bytes|
+        bytes.to_unsafe.should eq(buffer.to_unsafe)
+        received.write(bytes)
+      end
+    end
+    received.to_slice.should eq(payload)
+    socket.write_byte(42_u8)
+    socket.flush
+  end
+  first.should eq(42_u8)
 end
 
 private def check_buffers(server, cert, protocol, buffered)
@@ -132,6 +167,7 @@ describe Kemal::HTTP2::Transport do
         server.private_key = key.path
         Kemal::HTTP2::Transport.configure(server)
         check_timeouts(server, cert.path)
+        check_fragmented_input(server, cert.path)
         check_session_teardown(server, cert.path)
         check_buffers(server, cert.path, "h2", true)
         check_buffers(server, cert.path, "http/1.1", true)

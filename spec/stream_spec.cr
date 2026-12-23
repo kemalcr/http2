@@ -115,7 +115,8 @@ describe Kemal::HTTP2::Stream do
   it "releases a writer waiting for space on a full event queue" do
     [:body, :headers, :reset].each do |action|
       events = Channel(Kemal::HTTP2::Event).new(1)
-      events.send(Bytes[42])
+      queued = Kemal::HTTP2::SocketInput.new(Bytes[42], 1)
+      events.send(queued)
       stream = Kemal::HTTP2::Stream.new(1, events)
       result = Channel(Symbol).new(1)
       spawn do
@@ -138,7 +139,7 @@ describe Kemal::HTTP2::Stream do
       when timeout(1.second)
         fail "#{action} stayed blocked on a full queue after reset"
       end
-      events.receive.should eq(Bytes[42])
+      events.receive.should eq(queued)
     ensure
       events.try &.close
     end

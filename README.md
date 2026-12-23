@@ -195,9 +195,16 @@ allocations, handler, TLS and protocol overhead.
 Before the TLS handshake the adapter disables TCP read-ahead. HTTP/1.1
 gets its earlier read mode back after negotiation. HTTP/2 reads encrypted
 bytes directly into 4 KiB buffers. After a read fills one, subsequent
-reads on that connection use 16 KiB buffers. The TLS wrapper batches
-small HTTP/2 writes in at most 4 KiB. These settings leave the stream
-upload window and the TLS plaintext buffer unchanged.
+reads on that connection use 16 KiB buffers. Once OpenSSL has copied
+the encrypted bytes, the session reuses that read buffer for plaintext.
+The TLS wrapper batches small HTTP/2 writes in at most 4 KiB. The stream
+upload window is unchanged.
+
+For a buffered HTTP/2 response starting with a write under 1 KiB, the
+adapter can start with 1 KiB of output storage. It grows to the configured
+buffer size before a larger write would force an early flush. This keeps
+the same window for replacing a draft response or inferring its length.
+Writes at least as large as the configured buffer still bypass it.
 
 On Linux, the adapter enables `TCP_NODELAY` after negotiating HTTP/2
 over TCP. This reduces delays between small writes on different streams

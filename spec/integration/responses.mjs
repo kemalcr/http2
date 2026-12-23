@@ -5,6 +5,24 @@ import { constants } from "node:http2";
 import { gunzipSync, inflateSync } from "node:zlib";
 
 export default async function responses({ session, h1, h2, withoutZlib }) {
+  for (const size of [1024, 1025, 32768, 32769]) {
+    const reply = await h2("/grow-response/" + size, "GET", undefined, undefined,
+      { "accept-encoding": "identity" });
+    assert.equal(reply.status, 200);
+    assert.equal(reply.data, "a".repeat(1023) + "b" + "c".repeat(size - 1024));
+    assert.equal(reply.headers["x-buffered"], size <= 32768 ? "yes" : undefined);
+    assert.equal(reply.headers["content-length"], size <= 32768 ? String(size) : undefined);
+  }
+
+  for (const [mode, tail] of [
+    ["sync", "!"], ["line", "x".repeat(3000) + "\n" + "y".repeat(2000)],
+    ["direct", "z".repeat(4096)], ["custom", "b".repeat(4090)],
+  ]) {
+    const reply = await h2("/output-mode/" + mode);
+    assert.equal(reply.data, "prefix" + tail, mode);
+    assert.equal(reply.headers["content-length"], mode === "custom" ? "4096" : undefined);
+  }
+
   for (const mode of ["large", "flush"]) {
     const path = "/replace-large/" + mode;
     const fields = { "accept-encoding": "gzip" };
