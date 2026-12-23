@@ -306,7 +306,9 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   names and ports before dispatch. It accounts for hostname case, IPv6
   spelling and the request scheme's default port. Different targets cause
   a stream-local `PROTOCOL_ERROR`. Kemal sees the original `:authority`
-  as `Host`. See [RFC 9113 §8.3.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3.1).
+  as `Host`. Schemes other than `http` and `https` and authorities that
+  contain userinfo fail the same way.
+  See [RFC 9113 §8.3.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3.1).
 - For requests with an open body and `Expect: 100-continue`, the session
   sends an interim 100 response after admission and request validation,
   before the handler reads the upload.

@@ -8,7 +8,7 @@ module Kemal::HTTP2
         reset(stream.id, LibKemalH2::REFUSED_STREAM)
         return
       end
-      unless Request.authority_matches?(stream)
+      unless Request.valid_target?(stream)
         stream.reject
         reset(stream.id, LibKemalH2::PROTOCOL_ERROR)
         return

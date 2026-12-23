@@ -74,5 +74,11 @@ export default async function headers({ session, h2 }) {
     assert.equal(mismatch.rstCode, constants.NGHTTP2_PROTOCOL_ERROR);
     assert.equal((await h2("/")).data, "HTTP/2.0");
   }
-  console.log("Authority comparison preserves the session");
+  // With another scheme libnghttp2 accepts a path without a leading slash.
+  const foreign = session.request({ ":path": "hello/target", ":scheme": "ftp" });
+  foreign.resume();
+  await assert.rejects(once(foreign, "response"), { code: "ERR_HTTP2_STREAM_ERROR" });
+  assert.equal(foreign.rstCode, constants.NGHTTP2_PROTOCOL_ERROR);
+  assert.equal((await h2("/")).data, "HTTP/2.0");
+  console.log("Target validation preserves the session");
 }
