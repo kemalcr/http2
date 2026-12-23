@@ -88,6 +88,11 @@ export default async function uploads({ session, h2 }) {
   assert.equal(message, "upload declined");
   assert.equal(early.rstCode, 0);
 
+  // The handler can abandon the upload without closing its response.
+  const prefix = await h2("/read-one", "POST", "A" + "x".repeat(131073));
+  assert.equal(prefix.data, "65 true");
+  assert.equal((await h2("/")).data, "HTTP/2.0");
+
   // A header-only response can finish before the handler reads the upload.
   const suffix = "x".repeat(131073);
   for (const status of [200, 204, 205]) {
