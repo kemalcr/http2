@@ -57,6 +57,19 @@ describe Kemal::HTTP2::FrameInput do
     end
   end
 
+  it "tracks incomplete payloads across split headers and clears the flag at a frame boundary" do
+    input = Kemal::HTTP2::FrameInput.new
+    input.feed(Bytes.new(24)) { }
+    frame = Bytes[0, 0, 3, 0, 0, 0, 0, 0, 1, 42, 43, 44]
+    (0..9).each do |offset|
+      states = [] of Bool
+      {frame[0, offset], frame[offset, 10 - offset], (frame + 10) + frame}.each do |chunk|
+        input.feed(chunk) { |_, size| states << input.fragmented? if size }
+      end
+      states.should eq([true, false])
+    end
+  end
+
   it "streams a full-size DATA frame directly from the input slice" do
     input = Kemal::HTTP2::FrameInput.new
     input.feed(Bytes.new(24)) { |_, payload_size| payload_size.should be_nil }

@@ -9,6 +9,11 @@ module Kemal::HTTP2
     @used = 0
     @remaining = 24 # Client connection preface, validated by libnghttp2.
 
+    # While yielding the start of a frame, will more payload follow?
+    def fragmented? : Bool
+      @remaining > 0
+    end
+
     # Yield a borrowed slice and the declared payload length when the
     # slice starts with a header (nil on the preface and payload fragments).
     # A correctly sized PRIORITY or WINDOW_UPDATE always fits in that slice.

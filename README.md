@@ -160,6 +160,8 @@ Include SSE, upgraded connections and application cleanup in capacity
 planning. Detached background work needs a separate limit.
 
 Timeouts must be positive. The session checks inactivity once per second.
+Payload fragments of a DATA frame or header block count as progress on
+the receiving stream even before the frame is complete.
 Send SSE heartbeats more frequently than the stream timeout. Set the
 server's `max_headers_size` and `max_request_line_size` before listening to
 adjust the header list and request path limits. Monitor `active_connections`
