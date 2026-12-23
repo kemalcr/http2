@@ -91,6 +91,40 @@ private def start_upgrade(socket)
   end
 end
 
+# The stdlib raises a plain exception for an unknown address family.
+private class UnknownPeerSocket < TCPSocket
+  @known = false
+
+  def remote_address : Socket::IPAddress
+    return super if @known
+    @known = true
+    raise "Unsupported family type"
+  end
+end
+
+private class QueuedServer
+  include Socket::Server
+  getter queue = Channel(IO).new(2)
+  # Needed by OpenSSL::SSL::Server when the whole suite is compiled together.
+  getter local_address = Socket::IPAddress.new("127.0.0.1", 0)
+
+  def accept : IO
+    queue.receive
+  end
+
+  def accept? : IO?
+    queue.receive?
+  end
+
+  def close : Nil
+    queue.close
+  end
+
+  def closed? : Bool
+    queue.closed?
+  end
+end
+
 describe Kemal::HTTP2::Server do
   it "bounds connections, handlers and fallback I/O by default" do
     server = Kemal::HTTP2::Server.new(ListenerHandler.new)
@@ -154,6 +188,25 @@ describe Kemal::HTTP2::Server do
       "2001:db8:1:3::1"      => "2001:db8:1:3::/64",
       "::1"                  => "0:0:0:0::/64",
     }.each { |address, key| Kemal::HTTP2::Server.client_key(address).should eq(key) }
+  end
+
+  it "keeps accepting when a peer address cannot be read" do
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new)
+    accepted = QueuedServer.new
+    server.bind(accepted)
+    TCPServer.open("127.0.0.1", 0) do |peers|
+      with_running_listener(server) do
+        2.times do
+          accepted.queue.send(UnknownPeerSocket.new("127.0.0.1", peers.local_address.port))
+          peers.accept do |peer|
+            peer.read_timeout = 2.seconds
+            peer << "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            peer.flush
+            HTTP::Client::Response.from_io(peer).body.should eq("ok")
+          end
+        end
+      end
+    end
   end
 
   it "limits connections per address and frees them on close" do

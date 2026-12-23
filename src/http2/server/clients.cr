@@ -43,8 +43,9 @@ module Kemal::HTTP2
       return unless @max_client_connections || @max_client_handlers
       return unless socket = io.as?(IPSocket)
       Server.client_key(socket.remote_address.address)
-    rescue IO::Error
-      # The peer has already disconnected.
+    rescue
+      # Usually the peer has already disconnected. This runs on the fiber that
+      # accepts connections, so an escaped exception would stop the listener.
     end
 
     # Caller holds @guard. Returns false when the address is at its limit.

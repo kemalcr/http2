@@ -168,8 +168,8 @@ The per-client limits keep one address from filling the listener with idle
 connections or slow uploads. With the defaults, one client can hold 192
 connections and 100 handlers. A client is an IPv4 address or an IPv6 /64
 network. Lower both limits when browsers connect directly. If all traffic
-arrives through a proxy or load balancer, it shares one address. Pass
-`nil` for both options there and limit clients at the proxy.
+arrives through a proxy, load balancer or NAT64 gateway, it shares one
+client. Pass `nil` for both options there and limit clients at the proxy.
 Requests over the limit are refused like those over the listener limits.
 
 Each HTTP/2 connection can make the server reset up to 1,000 started
