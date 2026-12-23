@@ -15,11 +15,17 @@ describe Kemal::HTTP2::Stream do
   end
 
   it "resumes a deferred provider once and marks EOF on the last slice" do
-    stream = Kemal::HTTP2::Stream.new(1, Channel(Kemal::HTTP2::Event).new)
+    events = Channel(Kemal::HTTP2::Event).new
+    stream = Kemal::HTTP2::Stream.new(1, events)
     bytes = Bytes.new(2)
     flags = 0_u32
     stream.provide(bytes.to_unsafe, bytes.size, pointerof(flags)).should eq(LibKemalH2::DEFERRED)
-    output = Kemal::HTTP2::Output.new(1, "abc".to_slice, true)
+    written = Channel(Nil).new(1)
+    spawn do
+      stream.write("abc".to_slice, true)
+      written.send(nil)
+    end
+    output = events.receive.as(Kemal::HTTP2::Output)
     resumed = 0
     stream.queue_output(output) do
       resumed += 1
@@ -29,10 +35,31 @@ describe Kemal::HTTP2::Stream do
     bytes.should eq("ab".to_slice)
     flags.should eq(0)
     stream.deferred.should be_false
+    select
+    when written.receive
+      fail "Writer resumed before the last byte was copied"
+    else
+    end
     stream.provide(bytes.to_unsafe, bytes.size, pointerof(flags)).should eq(1)
     bytes[0].should eq('c'.ord)
     flags.should eq(LibKemalH2::EOF)
     stream.pending.should be_nil
+    stream.done(LibKemalH2::NO_ERROR)
+    select
+    when written.receive
+    when timeout(1.second)
+      fail "Normal completion lost the write acknowledgement"
+    end
+  end
+
+  it "ignores an empty write but queues an empty EOF without waiting for a copy" do
+    events = Channel(Kemal::HTTP2::Event).new(2)
+    stream = Kemal::HTTP2::Stream.new(1, events)
+    stream.write(Bytes.empty, false)
+    stream.write(Bytes.empty, true)
+    events.close
+    events.receive.should eq(Kemal::HTTP2::Output.new(1, Bytes.empty, true))
+    events.receive?.should be_nil
   end
 
   it "preserves unread bytes after normal completion but cancels early responses and resets" do
@@ -59,16 +86,66 @@ describe Kemal::HTTP2::Stream do
     end
   end
 
+  it "releases a writer waiting for space on a full event queue" do
+    [:body, :headers, :reset].each do |action|
+      events = Channel(Kemal::HTTP2::Event).new(1)
+      events.send(Bytes[42])
+      stream = Kemal::HTTP2::Stream.new(1, events)
+      result = Channel(Symbol).new(1)
+      spawn do
+        begin
+          case action
+          when :body    then stream.write("body".to_slice, true)
+          when :headers then stream.submit([{":status", "200"}], true)
+          when :reset   then stream.reset
+          end
+          result.send(:returned)
+        rescue IO::Error
+          result.send(:cancelled)
+        end
+      end
+      Fiber.yield
+      stream.done(LibKemalH2::CANCEL)
+      select
+      when outcome = result.receive
+        outcome.should eq(action == :reset ? :returned : :cancelled)
+      when timeout(1.second)
+        fail "#{action} stayed blocked on a full queue after reset"
+      end
+      events.receive.should eq(Bytes[42])
+    ensure
+      events.try &.close
+    end
+  end
+
   it "drops unread upload and pending response buffers on cancellation" do
     events = Channel(Kemal::HTTP2::Event).new(1)
     stream = Kemal::HTTP2::Stream.new(1, events)
     stream.start_dispatch(receive_body: true)
     input = stream.input.not_nil!
     input.push(Bytes.new(Kemal::HTTP2::Input::WINDOW))
-    output = Kemal::HTTP2::Output.new(1, Bytes.new(32_768), false)
+    cancelled = Channel(Bool).new(1)
+    spawn do
+      begin
+        stream.write(Bytes.new(32_768), false)
+        cancelled.send(false)
+      rescue IO::Error
+        cancelled.send(true)
+      end
+    end
+    output = events.receive.as(Kemal::HTTP2::Output)
     stream.queue_output(output) { fail "unexpected provider wakeup" }
+    bytes = Bytes.new(4096)
+    flags = 0_u32
+    stream.provide(bytes.to_unsafe, bytes.size, pointerof(flags)).should eq(bytes.size)
     stream.done
     stream.pending.nil?.should be_true
+    select
+    when failed = cancelled.receive
+      failed.should be_true
+    when timeout(1.second)
+      fail "Writer still waiting for a cancelled slice"
+    end
     input.@buffer.size.should eq(0)
     expect_raises(IO::Error, "Request cancelled") { input.read_byte }
   end
