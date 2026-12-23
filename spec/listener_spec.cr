@@ -36,6 +36,10 @@ private def with_listener(handshake_timeout = 10.seconds, *, tls = true, **optio
             else
               server.bind_tcp("127.0.0.1", 0)
             end
+  with_running_listener(server) { yield server, address }
+end
+
+private def with_running_listener(server, &)
   stopped = Channel(Nil).new(1)
   spawn do
     begin
@@ -45,7 +49,7 @@ private def with_listener(handshake_timeout = 10.seconds, *, tls = true, **optio
     end
   end
   begin
-    yield server, address
+    yield
   ensure
     server.close unless server.closed?
     select
@@ -53,6 +57,15 @@ private def with_listener(handshake_timeout = 10.seconds, *, tls = true, **optio
     when timeout(2.seconds)
       fail "Listener shutdown stalled"
     end
+  end
+end
+
+private def start_upgrade(socket)
+  socket.read_timeout = 2.seconds
+  socket << "GET /upgrade HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n"
+  socket.flush
+  socket.gets.not_nil!.should start_with("HTTP/1.1 101")
+  until socket.gets.not_nil!.empty?
   end
 end
 
@@ -146,6 +159,40 @@ describe Kemal::HTTP2::Server do
     end
   end
 
+  it "shares connection slots across TLS and plain listeners on different ports" do
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new, max_connections: 1)
+    tls = server.bind_tls("127.0.0.1", 0, OpenSSL::SSL::Context::Server.new)
+    plain = server.bind_tcp("127.0.0.1", 0)
+    with_running_listener(server) do
+      TCPSocket.open(tls.address, tls.port) do
+        wait_for_listener { server.pending_handshakes == 1 }
+        TCPSocket.open(plain.address, plain.port) do |extra|
+          extra.read_timeout = 2.seconds
+          extra.read_byte.should be_nil
+        end
+        server.stats.rejected_connections.should eq(1)
+        server.stats.rejected_http1_requests.should eq(0)
+      end
+      wait_for_listener { server.active_connections.zero? }
+      server.stats.handshake_failures.should eq(1)
+      TCPSocket.open(plain.address, plain.port) do |socket|
+        socket.read_timeout = 2.seconds
+        socket << "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+        socket.flush
+        HTTP::Client::Response.from_io(socket).body.should eq("ok")
+        TCPSocket.open(tls.address, tls.port) do |extra|
+          extra.read_timeout = 2.seconds
+          extra.read_byte.should be_nil
+        end
+        server.stats.rejected_connections.should eq(2)
+        server.stats.handshake_failures.should eq(1)
+        server.pending_handshakes.should eq(0)
+      end
+    end
+    server.active_connections.should eq(0)
+    server.stats.completed_requests.should eq(1)
+  end
+
   it "reuses HTTP/1.1 connections and wakes an idle reader on shutdown" do
     with_listener(tls: false) do |server, address|
       before = server.stats
@@ -190,12 +237,7 @@ describe Kemal::HTTP2::Server do
   it "holds the HTTP/1.1 handler slot through an upgrade" do
     with_listener(tls: false) do |server, address|
       TCPSocket.open(address.address, address.port) do |socket|
-        socket.read_timeout = 2.seconds
-        socket << "GET /upgrade HTTP/1.1\r\nHost: localhost\r\nConnection: Upgrade\r\nUpgrade: test\r\n\r\n"
-        socket.flush
-        socket.gets.not_nil!.should start_with("HTTP/1.1 101")
-        until socket.gets.not_nil!.empty?
-        end
+        start_upgrade(socket)
         server.active_handlers.should eq(1)
         server.stats.completed_requests.should eq(0)
         socket << "x"
@@ -203,6 +245,53 @@ describe Kemal::HTTP2::Server do
         socket.read_byte.should be_nil
         wait_for_listener { server.active_handlers.zero? }
         server.stats.completed_requests.should eq(1)
+      end
+    end
+  end
+
+  it "accounts for an upgraded connection when another port accepts a request" do
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new, max_handlers: 1)
+    first = server.bind_tcp("127.0.0.1", 0)
+    second = server.bind_tcp("127.0.0.1", 0)
+    with_running_listener(server) do
+      TCPSocket.open(first.address, first.port) do |upgraded|
+        start_upgrade(upgraded)
+        TCPSocket.open(second.address, second.port) do |client|
+          client.read_timeout = 2.seconds
+          client << "POST / HTTP/1.1\r\nHost: localhost\r\nContent-Length: 8\r\nExpect: 100-continue\r\n\r\n"
+          client.flush
+          response = HTTP::Client::Response.from_io(client)
+          response.status_code.should eq(503)
+          response.headers["Connection"].should eq("close")
+          response.body.should be_empty
+          client.read_byte.should be_nil
+        end
+        stats = server.stats
+        stats.rejected_http1_requests.should eq(1)
+        stats.rejected_connections.should eq(0)
+        stats.active_handlers.should eq(1)
+        stats.completed_requests.should eq(0)
+      end
+      wait_for_listener { server.active_handlers.zero? }
+      TCPSocket.open(second.address, second.port) do |client|
+        client.read_timeout = 2.seconds
+        client << "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+        client.flush
+        HTTP::Client::Response.from_io(client).body.should eq("ok")
+      end
+    end
+    server.stats.completed_requests.should eq(2)
+  end
+
+  it "applies the fallback timeout to an idle upgraded connection" do
+    with_listener(tls: false, fallback_timeout: 250.milliseconds) do |server, address|
+      TCPSocket.open(address.address, address.port) do |socket|
+        start_upgrade(socket)
+        socket.read_byte.should be_nil
+        wait_for_listener { server.active_connections.zero? }
+        server.active_handlers.should eq(0)
+        server.stats.completed_requests.should eq(1)
+        server.stats.idle_timeouts.should eq(0)
       end
     end
   end
