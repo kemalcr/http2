@@ -33,6 +33,9 @@ Security hardening. Check these changes before upgrading.
 - A response header block too large for libnghttp2 (64 KiB) becomes a 500.
   Before, the stream hung until `stream_timeout`. Oversized Early Hints are
   skipped.
+- HTTP/2 request fields with an underscore in the name are dropped, as in
+  nginx. Crystal treats `_` and `-` as the same character, so a client could
+  forge a field such as `X-Forwarded-For` behind a proxy.
 - `server.stats` adds `header_timeouts` and `fault_limits`.
 
 Slow request bodies and slow readers still count as progress, and several

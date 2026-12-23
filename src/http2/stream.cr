@@ -73,7 +73,9 @@ module Kemal::HTTP2
       when ":scheme"    then @scheme = text
       when ":authority" then @authority = text
       else
-        @headers.add(key, text) unless key.starts_with?(':')
+        # HTTP::Headers treats "_" and "-" as the same character. A client
+        # could forge a field that a proxy sets or libnghttp2 rejects.
+        @headers.add(key, text) unless key.starts_with?(':') || key.includes?('_')
       end
       0
     end

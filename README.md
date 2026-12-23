@@ -327,6 +327,10 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
 - The adapter trims leading and trailing spaces and horizontal tabs from
   each outgoing field value. It preserves internal whitespace and repeated
   fields. See [RFC 9113 §8.2.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2.1).
+- Request fields with an underscore in the name are dropped on HTTP/2.
+  `HTTP::Headers` treats `_` and `-` as the same character, so `x_real_ip`
+  could otherwise pass for the `X-Real-IP` of a proxy. HTTP/1.1 requests keep
+  Crystal's behavior. Configure the proxy to drop such fields there.
 - When both `Host` and `:authority` are present, the adapter compares host
   names and ports before dispatch. It accounts for hostname case, IPv6
   spelling and the request scheme's default port. Different targets cause
