@@ -15,6 +15,22 @@ describe Kemal::HTTP2::Stream do
     events.receive?.should be_nil
   end
 
+  it "reports a peer's cancellation without resolving a backtrace" do
+    events = Channel(Kemal::HTTP2::Event).new(4)
+    stream = Kemal::HTTP2::Stream.new(1, events)
+    stream.start_dispatch(receive_body: true)
+    stream.done(LibKemalH2::CANCEL)
+    [
+      -> { stream.input.not_nil!.read_byte; nil },
+      -> { stream.write("body".to_slice, false) },
+      -> { stream.submit([{":status", "200"}], true) },
+    ].each do |action|
+      error = expect_raises(IO::Error, /closed|cancelled/) { action.call }
+      error.backtrace?.should be_nil
+      error.inspect_with_backtrace.lines.size.should eq(1)
+    end
+  end
+
   it "recognizes both stream cancellation and connection teardown" do
     events = Channel(Kemal::HTTP2::Event).new(1)
     stream = Kemal::HTTP2::Stream.new(1, events)

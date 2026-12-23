@@ -81,7 +81,7 @@ module Kemal::HTTP2
       loop do
         credit = 0
         count = @lock.synchronize do
-          raise IO::Error.new("Request cancelled") if @cancelled
+          raise StreamClosed.new("Request cancelled") if @cancelled
           return 0 if @size == 0 && @done
           next 0 if @size == 0
           n = {slice.size, @size, @buffer.size - @offset}.min
@@ -118,13 +118,13 @@ module Kemal::HTTP2
           return
         when @ready.receive?
           next unless @ready.closed?
-          raise IO::Error.new("Request cancelled") if closed?
+          raise StreamClosed.new("Request cancelled") if closed?
           return
         end
       end
     rescue Channel::ClosedError
       # A normal close preserves bytes already delivered to this read.
-      raise IO::Error.new("Connection closed") unless @lock.synchronize { @done && !@cancelled }
+      raise StreamClosed.new("Connection closed") unless @lock.synchronize { @done && !@cancelled }
     end
 
     def write(slice : Bytes) : Nil

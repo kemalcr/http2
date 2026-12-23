@@ -89,7 +89,7 @@ module Kemal::HTTP2
       @keep_input = true if final && keep_input && @input
       enqueue(Headers.new(@id, fields, final, interim))
     rescue Channel::ClosedError
-      raise IO::Error.new("Connection closed")
+      raise StreamClosed.new("Connection closed")
     end
 
     # Retain the caller's slice only until libnghttp2 has copied it. A reset
@@ -100,7 +100,7 @@ module Kemal::HTTP2
       enqueue(Output.new(@id, bytes, final))
       @sent.receive unless bytes.empty?
     rescue Channel::ClosedError
-      raise IO::Error.new("HTTP/2 stream closed")
+      raise StreamClosed.new("HTTP/2 stream closed")
     end
 
     def reset(code : UInt32 = LibKemalH2::INTERNAL_ERROR)
@@ -161,7 +161,7 @@ module Kemal::HTTP2
     end
 
     private def check_open
-      raise IO::Error.new("HTTP/2 stream closed") if @reset_queued || @sent.closed?
+      raise StreamClosed.new("HTTP/2 stream closed") if @reset_queued || @sent.closed?
     end
   end
 end

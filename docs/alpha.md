@@ -36,6 +36,7 @@ Security hardening. Check these changes before upgrading.
 - HTTP/2 request fields with an underscore in the name are dropped, as in
   nginx. Crystal treats `_` and `-` as the same character, so a client could
   forge a field such as `X-Forwarded-For` behind a proxy.
+- Errors from streams cancelled by the client are logged without a backtrace.
 - `server.stats` adds `header_timeouts` and `fault_limits`.
 
 Slow request bodies and slow readers still count as progress, and several
