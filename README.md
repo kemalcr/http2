@@ -510,6 +510,13 @@ This leaves automatic GC enabled. In this mode the heap estimate can
 include unreachable objects awaiting collection. Check `forcedGC` in
 the summary before comparing runs.
 
+To measure the effect of collection in the same process, set
+`FORCE_GC=0 FINAL_GC=1`. The client records an extra `collected` sample
+after the last drain or, with `SETTLE_SECONDS`, after the `settled` sample.
+Only the extra sample requests a collection. It stays out of the round
+medians and allocation rate. Compare `heapUsedKiB` and `rssKiB` separately.
+The allocator may keep freed pages resident for reuse.
+
 ```sh
 mkdir -p .crystal
 WORKERS=4 ROUNDS=40 SETTLE_SECONDS=60 RELEASE=1 \

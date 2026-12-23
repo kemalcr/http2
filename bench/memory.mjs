@@ -45,7 +45,11 @@ function take(phase, round, connections) {
   }
   if (phase === "idle") return;
 
-  assert.equal(row.forcedGC ?? true, forcedGC, "Inconsistent GC settings");
+  if (phase === "collected") {
+    assert.equal(row.forcedGC, true, "Missing final collection");
+  } else {
+    assert.equal(row.forcedGC ?? true, forcedGC, "Inconsistent GC settings");
+  }
   assert.equal(row.connections, connections);
   assert.equal(row.sessions, connections);
   checkFirstBatch(row);
@@ -71,10 +75,12 @@ while (rows[cursor]?.phase === "paused") {
   }
 }
 assert.ok(rounds > 0, "Missing workload rounds");
-if (cursor < rows.length) {
+const finalSamples = [];
+if (rows[cursor]?.phase === "idle" || rows[cursor]?.phase === "settled") {
   while (rows[cursor]?.phase === "idle") take("idle", rounds, 0);
-  take("settled", rounds, 0);
+  finalSamples.push(take("settled", rounds, 0));
 }
+if (rows[cursor]?.phase === "collected") finalSamples.push(take("collected", rounds, 0));
 assert.equal(cursor, rows.length, "Unexpected samples after settlement");
 
 function median(samples, field) {
@@ -111,4 +117,4 @@ for (const [connections, samples] of groups) {
   }
   console.log(JSON.stringify(summary));
 }
-if (rows.at(-1).phase === "settled") console.log(JSON.stringify(rows.at(-1)));
+for (const row of finalSamples) console.log(JSON.stringify(row));
