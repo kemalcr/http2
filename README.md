@@ -164,7 +164,9 @@ Payload fragments of a DATA frame or header block count as progress on
 the receiving stream even before the frame is complete.
 Send SSE heartbeats more frequently than the stream timeout. Set the
 server's `max_headers_size` and `max_request_line_size` before listening to
-adjust the header list and request path limits. Monitor `active_connections`
+adjust the header list and request path limits. Both accept values from
+0 through `Int32::MAX - 1` bytes, leaving room for the HTTP/1.1 parser
+to read one extra byte. Monitor `active_connections`
 for admitted sockets, `pending_handshakes` for sockets still negotiating TLS
 and `active_sessions` for established HTTP/2 sessions. `active_handlers`
 counts admitted work across both protocols. Each is a snapshot taken when

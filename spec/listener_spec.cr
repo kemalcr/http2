@@ -93,6 +93,25 @@ describe Kemal::HTTP2::Server do
     expect_raises(ArgumentError) { Kemal::HTTP2::Server.new(ListenerHandler.new, fallback_timeout: 0.seconds) }
   end
 
+  it "checks byte limits before advertising settings or parsing requests" do
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new)
+    server.max_headers_size = 1024
+    server.max_request_line_size = 512
+    [-1, Int32::MAX].each do |size|
+      expect_raises(ArgumentError, "max_headers_size") { server.max_headers_size = size }
+      expect_raises(ArgumentError, "max_request_line_size") { server.max_request_line_size = size }
+    end
+    server.max_headers_size.should eq(1024)
+    server.max_request_line_size.should eq(512)
+
+    [0, Int32::MAX - 1].each do |size|
+      server.max_headers_size = size
+      server.max_request_line_size = size
+      server.max_headers_size.should eq(size)
+      server.max_request_line_size.should eq(size)
+    end
+  end
+
   it "applies listener TLS options without relaxing a TLS 1.3-only policy" do
     tls = OpenSSL::SSL::Context::Server.new
     required = LibSSL::Options.flags(NO_SSL_V3, NO_TLS_V1, NO_TLS_V1_1, NO_COMPRESSION)
