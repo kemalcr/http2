@@ -83,9 +83,11 @@ descriptor budget, memory per request, upstream pools and long-lived requests.
 
 Use `Kemal::HTTP2.early_hints` to send a 103 response while preparing the
 final response. Pass only the fields intended for this hint. The helper
-returns `true` when the hint is queued and `false` on HTTP/1.1 or after
-the final response has been committed. A successful hint leaves the final
-status, headers and body available to the handler.
+returns `true` when the hint is queued. It returns `false` on HTTP/1.1,
+after the final response has been committed, or when the fields exceed the
+64 KiB libnghttp2 can send. A final header block over that limit becomes a
+500. A successful hint leaves the final status, headers and body available
+to the handler.
 
 ```crystal
 get "/page" do |env|
