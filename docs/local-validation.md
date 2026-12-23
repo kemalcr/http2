@@ -589,3 +589,66 @@ awaiting collection, and macOS can reclaim resident pages independently
 of the collector. Use the higher load samples when sizing a server.
 The automatic run overlapped other local tests. These samples cannot
 establish a memory ceiling or rule out long-term growth.
+
+## Ubuntu arm64 soak and application checks
+
+The release builds used Crystal 1.22.3, Kemal 1.15.0, OpenSSL 3.5.5,
+libnghttp2 1.68.0 and Node 22.22.1 on Ubuntu 26.04.1 arm64. The soak,
+mixed workload and example app ran on loopback in separate VMs on one
+host. Each VM used four vCPUs, 4 GiB of RAM and four Crystal workers.
+RSS covers the server process. Brief peaks can fall between samples.
+
+### Persistent sessions
+
+At `b7f483a`, the [soak](../README.md#local-benchmarks) used a 1,800 s load window
+with four persistent HTTP/2 sessions and a rotating client. Across
+15,827 connections it verified 3,607,624 responses, including
+59,339 binary echoes of 131,073 bytes. The p99 latencies were
+13.783 ms for GET and 17.567 ms for uploads. Median RSS was
+20,328 KiB in the first 30 running samples and 21,086 KiB
+in the last 30. The process returned to nine descriptors, including
+one listening socket.
+
+### Repeated connection bursts
+
+The mixed runs enabled `TRACK_SESSIONS=1` and used a 60 s quiet period.
+The two 40-round runs used `b7f483a`. The 80-round run used `6621264`.
+Every round held up to 1,000 sessions and 2,001 handlers. Every drain
+returned to zero connections, sessions, handshakes and handlers, with
+ten descriptors including the listener. RSS values are in KiB.
+
+| Measurement | Explicit GC, 40 rounds | Automatic only, 40 rounds | Automatic only, 80 rounds |
+| --- | ---: | ---: | ---: |
+| Closed streams | 120,280 | 120,280 | 240,560 |
+| Live weak references at the first drain | 129 | 1,000 | 1,000 |
+| First drain with no live references | 2 | 3 | 3 |
+| Median RSS at the first five drains | 309,016 | 340,276 | 323,888 |
+| Median RSS at the last five drains | 436,496 | 421,424 | 532,660 |
+| Highest sampled RSS | 449,724 | 426,972 | 541,880 |
+| RSS after 60 s idle and final snapshot | 375,260 | 361,292 | 485,744 |
+
+The weak references cover only the first 1,000 sessions. RSS stayed
+above the early samples after those references cleared. In the 80-round
+run, median RSS at drains 36–40 was 447,412 KiB. These results do
+not establish a memory ceiling or exclude slow growth.
+
+### Downstream Kemal app
+
+A separate shard loaded the public entry point with a path dependency.
+It shared one listener across Kemal's JSON API, file upload and SSE
+examples, with the JSON filter limited to API routes. The client checked
+stored file bytes across protocols, static ranges, cache validation,
+compression and event delivery during concurrent reads. It used generated
+data, the default listener limits and temporary files.
+
+At `b7f483a`, the app served 364,057 requests in a 15-minute run.
+A separate JSON check exposed a buffered HTTP/1.1 response advertising
+keep-alive even though the parser left body bytes unread and Crystal
+closed the connection. At `6621264`, twelve repetitions confirmed that
+the fallback sent `Connection: close` in that case and preserved reuse
+for fully consumed bodies. Headers already sent cannot be updated.
+
+A five-minute repeat at `6621264` served 99,340 HTTP/2 and 14,200
+HTTP/1.1 requests. In both runs the completion counters matched the
+client totals, with no refusals or stream timeouts. Descriptor counts
+returned to baseline before shutdown.

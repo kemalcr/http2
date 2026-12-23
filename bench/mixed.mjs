@@ -46,6 +46,8 @@ async function snapshot(phase, count, handlers) {
   }
   assert.equal(stats.connections, count);
   assert.equal(stats.forcedGC, process.env.FORCE_GC !== "0");
+  assert.equal(Object.hasOwn(stats, "firstBatchAlive"), process.env.TRACK_SESSIONS === "1",
+    "Inconsistent session tracking");
   assert.equal(stats.sessions, count);
   assert.equal(stats.handshakes, 0);
   assert.equal(stats.handlers, handlers);

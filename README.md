@@ -371,6 +371,11 @@ the adapter loaded and HTTP/2 disabled. Load `spec` before `http2`
 in test suites using Kemal 1.15.0's `before_all` or `after_all` hooks.
 Set `KEMAL_SPEC_WORKERS=4` on Crystal 1.21+ to exercise multiple workers.
 
+On minimal Ubuntu images, install `media-types` if `/etc/mime.types` is
+missing before running `script/check-kemal`. Crystal's built-in mappings
+add `charset=utf-8` to HTML and plain text. Two Kemal 1.15.0 static file
+specs expect the exact media types from the system file.
+
 Set `H2SPEC` to an absolute path to
 [h2spec v2.6.0](https://github.com/summerwind/h2spec/releases/tag/v2.6.0)
 to run the full strict suite over TLS. This starts a temporary loopback
@@ -527,13 +532,18 @@ To check how long closed sessions remain reachable, run a separate
 profile with `TRACK_SESSIONS=1`. The fixture keeps weak references to
 the first 1,000 simultaneous HTTP/2 sessions. In the raw log,
 `firstBatchAlive` is null before that sample and counts references still
-present at each subsequent snapshot. Compare successive drains.
+present at each subsequent snapshot. The reporter checks that the count
+never rises. Its `drained` summary includes `firstBatch` with the counts
+at the first and last drains. `firstZeroDrain` is the first round with
+no live references at drain, or null if any remain at the last drain.
 These objects can outlive their sockets. GC timing varies, so this
 diagnostic has no pass threshold.
 
 ```sh
+mkdir -p .crystal
 WORKERS=4 ROUNDS=4 SETTLE_SECONDS=10 TRACK_SESSIONS=1 RELEASE=1 \
-  script/local-server bench/mixed.cr node bench/mixed.mjs
+  script/local-server bench/mixed.cr node bench/mixed.mjs > .crystal/tracked.jsonl &&
+  node bench/memory.mjs < .crystal/tracked.jsonl
 ```
 
 The control routes belong only to the disposable benchmark server.

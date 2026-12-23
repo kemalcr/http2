@@ -9,6 +9,22 @@ assert.equal(typeof forcedGC, "boolean");
 const metrics = ["rssKiB", "heapUsedKiB", "heapSizeKiB", "heapFreeKiB", "unmappedKiB"];
 const groups = new Map([100, 500, 1000, 0].map(count => [count, []]));
 let cursor = 0, lastAllocated = 0;
+const tracked = Object.hasOwn(rows[0], "firstBatchAlive");
+let lastAlive = null;
+
+// The fixture tracks the same 1,000 sessions. A cleared weak reference stays clear.
+function checkFirstBatch(row) {
+  assert.equal(Object.hasOwn(row, "firstBatchAlive"), tracked, "Inconsistent session tracking");
+  if (!tracked) return;
+  const alive = row.firstBatchAlive;
+  if (lastAlive === null) {
+    assert.equal(alive, row.sessions === 1000 ? 1000 : null, "Invalid first session sample");
+  } else {
+    assert.ok(Number.isSafeInteger(alive) && alive >= 0 && alive <= lastAlive,
+      "Invalid live session count");
+  }
+  lastAlive = alive;
+}
 
 // Check the full timeline before printing any summaries. A sample outside
 // the median windows still affects peak RSS and allocation measurements.
@@ -32,6 +48,7 @@ function take(phase, round, connections) {
   assert.equal(row.forcedGC ?? true, forcedGC, "Inconsistent GC settings");
   assert.equal(row.connections, connections);
   assert.equal(row.sessions, connections);
+  checkFirstBatch(row);
   assert.equal(row.handshakes, 0);
   assert.equal(row.handlers, connections ? connections * 2 + 1 : 0);
   assert.equal(row.admitted, row.handlers);
@@ -84,6 +101,13 @@ for (const [connections, samples] of groups) {
     // Exclude warmup and the optional snapshot after the quiet period.
     const allocated = samples.at(-1).allocatedKiB - rows[0].allocatedKiB;
     summary.meanAllocatedPerRoundKiB = Math.round(allocated / rounds);
+    if (tracked) {
+      summary.firstBatch = {
+        firstDrainAlive: samples[0].firstBatchAlive,
+        lastDrainAlive: samples.at(-1).firstBatchAlive,
+        firstZeroDrain: samples.find(row => row.firstBatchAlive === 0)?.round ?? null,
+      };
+    }
   }
   console.log(JSON.stringify(summary));
 }
