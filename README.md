@@ -200,11 +200,12 @@ the encrypted bytes, the session reuses that read buffer for plaintext.
 The TLS wrapper batches small HTTP/2 writes in at most 4 KiB. The stream
 upload window is unchanged.
 
-For a buffered HTTP/2 response starting with a write under 1 KiB, the
-adapter can start with 1 KiB of output storage. It grows to the configured
-buffer size before a larger write would force an early flush. This keeps
-the same window for replacing a draft response or inferring its length.
-Writes at least as large as the configured buffer still bypass it.
+For buffered HTTP/2 responses, the adapter can start with enough storage
+for a single 1 KiB or 4 KiB write. Each stage adds one byte because
+Crystal sends a write equal to the buffer size directly. The buffer grows
+as needed, up to the configured size, with at most two copies of pending
+data. The configured size still determines when a write bypasses buffering
+and how long a draft can be replaced or its length inferred.
 
 On Linux, the adapter enables `TCP_NODELAY` after negotiating HTTP/2
 over TCP. This reduces delays between small writes on different streams

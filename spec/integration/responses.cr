@@ -4,7 +4,13 @@ get "/grow-response/:size" do |env|
   size = env.params.url["size"].to_i
   env.response.print "a" * 1023
   env.response.output.write_byte(98_u8)
-  env.response.print "c" * (size - 1024)
+  # Exercise both growth steps before a large final write.
+  if size >= 1026
+    env.response.print "cc"
+    env.response.print "c" * (size - 1026)
+  else
+    env.response.print "c" * (size - 1024)
+  end
   env.response.headers["X-Buffered"] = "yes" unless env.response.headers_sent?
   ""
 end

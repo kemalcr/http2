@@ -5,7 +5,7 @@ import { constants } from "node:http2";
 import { gunzipSync, inflateSync } from "node:zlib";
 
 export default async function responses({ session, h1, h2, withoutZlib }) {
-  for (const size of [1024, 1025, 32768, 32769]) {
+  for (const size of [1024, 1025, 1026, 4095, 4096, 4097, 4098, 32768, 32769]) {
     const reply = await h2("/grow-response/" + size, "GET", undefined, undefined,
       { "accept-encoding": "identity" });
     assert.equal(reply.status, 200);

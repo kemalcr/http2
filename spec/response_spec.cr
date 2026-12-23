@@ -10,18 +10,49 @@ describe Kemal::HTTP2::Response do
     output.write_byte(65_u8)
     response.print "b" * 1023
     output.buffer_size.should eq(limit)
-    output.@buffer_size.should eq(1024)
+    output.@buffer_size.should eq(1025)
     output.buffer_size = limit
     expect_raises(ArgumentError) { output.buffer_size = 512 }
-    expect_raises(ArgumentError) { output.buffer_size = 1024 }
+    expect_raises(ArgumentError) { output.buffer_size = 1025 }
     response.headers_sent?.should be_false
     output.write_byte(67_u8)
+    output.@buffer_size.should eq(1025)
+    output.write_byte(67_u8)
+    output.@buffer_size.should eq(4097)
+    output.buffer_size.should eq(limit)
+    output.buffer_size = limit
+    expect_raises(ArgumentError) { output.buffer_size = 4097 }
+    response.print "d" * (4097 - 1026)
+    response.headers_sent?.should be_false
+    output.@buffer_size.should eq(4097)
+    output.write_byte(69_u8)
     output.@buffer_size.should eq(limit)
-    response.print "d" * (limit - 1025)
+    response.print "f" * (limit - 4098)
     response.headers_sent?.should be_false
     response.discard_unsent_body.should be_true
     response.close
     events.receive.as(Kemal::HTTP2::Headers).fields.should eq([{":status", "200"}, {"content-length", "0"}])
+  end
+
+  it "buffers single 1 KiB and 4 KiB writes across resets under a custom limit" do
+    events = Channel(Kemal::HTTP2::Event).new(2)
+    response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
+    output = response.output.as(HTTP::Server::Response::Output)
+    output.buffer_size = 5000
+    response.print "a" * 1024
+    output.@buffer_size.should eq(1025)
+    response.reset
+    output.buffer_size.should eq(5000)
+    response.print "b" * 4096
+    output.@buffer_size.should eq(4097)
+    response.reset
+    output.buffer_size.should eq(5000)
+    response.print "c" * 4097
+    output.@buffer_size.should eq(5000)
+    response.print "d" * 903
+    response.headers_sent?.should be_false
+    response.discard_unsent_body.should be_true
+    response.close
   end
 
   it "keeps a smaller configured output limit across a reset" do
