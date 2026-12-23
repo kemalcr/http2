@@ -39,7 +39,13 @@ module Kemal::HTTP2
       if authority = stream.authority
         headers["Host"] = authority
       end
-      new(stream.method, stream.path, headers, stream.input)
+      # Crystal's HTTP/1.1 processor exposes a readable, empty body for
+      # Content-Length 0. END_STREAM needs no upload buffer or window.
+      body = stream.input
+      if !body && headers["Content-Length"]?.try(&.to_i64?) == 0
+        body = IO::Memory.new("")
+      end
+      new(stream.method, stream.path, headers, body)
     end
   end
 end
