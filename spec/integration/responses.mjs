@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { gunzipSync, inflateSync } from "node:zlib";
 
@@ -54,6 +55,16 @@ export default async function responses({ session, h1, h2, withoutZlib }) {
   }
 
   assert.equal((await h2("/fixed")).data, "abcdef");
+  for (const mode of ["direct", "buffered", "conflict"]) {
+    const reply = await h2("/declared/" + mode);
+    assert.equal(reply.status, 500, mode);
+    assert.equal(reply.headers["content-length"], "0");
+    assert.equal(reply.data, "");
+  }
+  const repeated = await h2("/declared/repeated");
+  assert.equal(repeated.headers["content-length"], "3");
+  assert.equal(repeated.data, "abc");
+
   const partial = session.request({ ":path": "/partial" });
   partial.resume();
   const [failure] = await once(partial, "error");
@@ -71,6 +82,7 @@ export default async function responses({ session, h1, h2, withoutZlib }) {
     for await (const part of stream) parts.push(part);
     const body = Buffer.concat(parts);
     const encoded = process.env.SPEC_GZIP && !withoutZlib && coding !== "identity";
+    assert.equal(headers["x-draft-encoding"], encoded ? coding : "identity");
     assert.equal(headers["content-encoding"], encoded ? coding : undefined);
     const decode = coding === "gzip" ? gunzipSync : inflateSync;
     assert.equal((encoded ? decode(body) : body).toString(), "final");
@@ -78,9 +90,28 @@ export default async function responses({ session, h1, h2, withoutZlib }) {
     assert.equal(headers["last-modified"], undefined);
     const head = await h2("/replace-body", "HEAD", undefined, undefined, accept);
     assert.equal(head.headers.etag, undefined);
+    assert.equal(head.headers["x-draft-encoding"], headers["x-draft-encoding"]);
     assert.equal(head.headers["last-modified"], undefined);
     assert.equal(head.headers["content-encoding"], headers["content-encoding"]);
     assert.equal(head.headers["content-length"], String(body.length));
+  }
+
+  const digest = "sha-256=:" + createHash("sha256").update("final").digest("base64") + ":";
+  for (const [type, coding] of [["content", "gzip"], ["repr", "deflate"]]) {
+    const name = type + "-digest";
+    const discarded = type === "content" ? "repr-digest" : "content-digest";
+    const path = "/replace-body?digest=" + type;
+    const accept = { "accept-encoding": coding };
+    const reply = await h2(path, "GET", undefined, undefined, accept);
+    assert.equal(reply.data, "final");
+    const head = await h2(path, "HEAD", undefined, undefined, accept);
+    for (const { headers } of [reply, head]) {
+      assert.equal(headers["x-draft-encoding"], "identity");
+      assert.equal(headers[discarded], undefined);
+      assert.equal(headers[name], digest);
+      assert.equal(headers["content-encoding"], undefined);
+    }
+    assert.equal(head.headers["content-length"], String(Buffer.byteLength(reply.data)));
   }
 
   // An exception before the first flush replaces the pending gzip body.
@@ -104,6 +135,8 @@ export default async function responses({ session, h1, h2, withoutZlib }) {
   const replaced = await h2("/buffered-error");
   assert.equal(replaced.status, 500);
   assert.equal(replaced.headers["x-request-id"], "kept");
+  assert.equal(replaced.headers["content-md5"], undefined);
+  assert.equal(replaced.headers.digest, undefined);
   assert.equal(replaced.headers.etag, undefined);
   assert.equal(replaced.headers["last-modified"], undefined);
   assert.equal(replaced.headers["content-encoding"], undefined);

@@ -15,8 +15,12 @@ end
 
 Integration.after_scenario("headers") do |server|
   stats = server.stats
-  stats.stream_closures[:protocol_error].should eq(1)
+  # The mismatched authority always fails. The native library may also
+  # reject the initial over-budget header block before the adapter does.
+  errors = stats.stream_closures[:protocol_error]
+  errors.in?(1, 2).should be_true
+  stats.stream_closures[:cancelled].should be >= 1
   stats.stream_closures[:no_error].should be > 0
   stats.stream_closures.clear
-  server.stats.stream_closures[:protocol_error].should eq(1)
+  server.stats.stream_closures[:protocol_error].should eq(errors)
 end

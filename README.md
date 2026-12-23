@@ -160,9 +160,13 @@ Include SSE, upgraded connections and application cleanup in capacity
 planning. Detached background work needs a separate limit.
 
 Timeouts must be positive. The session checks inactivity once per second.
+Payload fragments of a DATA frame or header block count as progress on
+the receiving stream even before the frame is complete.
 Send SSE heartbeats more frequently than the stream timeout. Set the
 server's `max_headers_size` and `max_request_line_size` before listening to
-adjust the header list and request path limits. Monitor `active_connections`
+adjust the header list and request path limits. Both accept values from
+0 through `Int32::MAX - 1` bytes, leaving room for the HTTP/1.1 parser
+to read one extra byte. Monitor `active_connections`
 for admitted sockets, `pending_handshakes` for sockets still negotiating TLS
 and `active_sessions` for established HTTP/2 sessions. `active_handlers`
 counts admitted work across both protocols. Each is a snapshot taken when
@@ -178,7 +182,9 @@ Read large bodies incrementally. The receive buffer allocates on the
 first nonempty DATA chunk. It starts at 4 KiB for small uploads and grows
 with unread bytes up to the 65,535-byte stream window. The adapter releases
 the buffer once the upload has ended and the last byte has been read.
-Cancellation discards unread data immediately. At 100 fully buffered uploads,
+Cancellation discards unread data immediately. A handler that only needs a
+prefix can close the HTTP/2 request body to release unread data and still
+send its response. At 100 fully buffered uploads,
 budget about 6.25 MiB per connection for the live rings, plus temporary
 allocations, handler, TLS and protocol overhead.
 
@@ -251,17 +257,22 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   HEAD, 204, 205 and 304 responses finish with headers alone.
   After flushing a header-only response, the handler can still read an
   ongoing upload until it closes the response or returns.
+- HTTP/2 sends a single `Content-Length` when repeated values agree.
+  An invalid or conflicting length, or a body size mismatch detected
+  before headers are sent, produces an empty 500 response. A length
+  mismatch detected during streaming resets the affected stream.
 - With Kemal's `gzip true`, HTTP/2 negotiates gzip, deflate or identity
   using Kemal's quality values and preserves existing `Vary` fields.
-  Dynamic compression skips pre-encoded bodies, 206 responses and
-  fixed-length responses with `Accept-Ranges`, so `send_file` can use the
-  stored size for HEAD. Dynamic gzip output uses a zero timestamp to
-  keep the bytes stable across requests.
+  Dynamic compression skips pre-encoded bodies, 206 responses, bodies
+  with a digest field and fixed-length responses with `Accept-Ranges`.
+  This lets `send_file` use the stored size for HEAD. Dynamic gzip output
+  uses a zero timestamp to keep the bytes stable across requests.
   A flush before the first body byte selects identity for both GET and
   HEAD. HTTP/1.1 keeps Crystal's compression middleware.
 - On HTTP/2, `discard_unsent_body` clears the buffered body, any pending
-  dynamic compression and the previous `ETag` and `Last-Modified` fields.
-  Set validators for the replacement after the discard succeeds.
+  dynamic compression and the previous `ETag`, `Last-Modified`,
+  `Content-Digest`, `Repr-Digest`, `Digest` and `Content-MD5` fields.
+  Set validators and digests for the replacement after the discard succeeds.
 - The adapter trims leading and trailing spaces and horizontal tabs from
   each outgoing field value. It preserves internal whitespace and repeated
   fields. See [RFC 9113 §8.2.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2.1).
@@ -271,7 +282,8 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   a stream-local `PROTOCOL_ERROR`. Kemal sees the original `:authority`
   as `Host`. See [RFC 9113 §8.3.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3.1).
 - For requests with an open body and `Expect: 100-continue`, the session
-  sends an interim 100 response before the handler reads the upload.
+  sends an interim 100 response after admission and request validation,
+  before the handler reads the upload.
   Repeated `100-continue` expectations yield a single 100 response.
   Unsupported expectations receive a final 417 response.
 - Final HTTP/2 responses include a `Date` field even when the response

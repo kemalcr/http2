@@ -14,9 +14,33 @@ async function checkCopy(session, size, seed) {
 }
 
 export default async function uploads({ session, h2 }) {
+  // A final decision made from the request headers needs no upload.
+  for (const [fields, expect, status] of [
+    [{ ":method": "CONNECT", ":authority": "example.org:443" }, "100-continue", 501],
+    [{ ":method": "POST", ":path": "/" + "x".repeat(512) }, "100-continue", 414],
+    [{ ":method": "POST", ":path": "/echo" }, "custom-expectation", 417],
+    [{ ":method": "POST", ":path": "/echo" }, "100-continue, custom-expectation", 417],
+  ]) {
+    const stream = session.request({ ...fields, expect });
+    const interim = [];
+    stream.on("headers", fields => interim.push(fields[":status"]));
+    const [refused] = await once(stream, "response");
+    assert.equal(refused[":status"], status);
+    assert.deepEqual(interim, [], String(status));
+    stream.resume();
+  }
+
+  const complete = session.request({ ":method": "GET", ":path": "/", expect: "100-continue" }, { endStream: true });
+  complete.on("headers", () => assert.fail("Unexpected 100 after END_STREAM"));
+  const [ok] = await once(complete, "response");
+  assert.equal(ok[":status"], 200);
+  complete.resume();
+
   // Do not send the first DATA until the server gives permission.
   for (const expect of ["100-continue", "100-Continue, 100-continue", "100-continue,"]) {
-    const waiting = session.request({ ":method": "POST", ":path": "/echo", expect });
+    // The limit includes the query. Exactly 512 bytes is still admissible.
+    const path = expect === "100-continue" ? "/echo?q=".padEnd(512, "x") : "/echo";
+    const waiting = session.request({ ":method": "POST", ":path": path, expect });
     const hints = [];
     waiting.on("headers", fields => {
       hints.push(fields[":status"]);
@@ -28,10 +52,6 @@ export default async function uploads({ session, h2 }) {
     let echoed = "";
     for await (const part of waiting) echoed += part;
     assert.equal(echoed, "continued");
-  }
-  for (const expect of ["custom-expectation", "100-continue, custom-expectation"]) {
-    const unsupported = await h2("/echo", "POST", "", undefined, { expect });
-    assert.equal(unsupported.status, 417);
   }
   const empty = session.request({ ":method": "POST", ":path": "/echo", expect: "," });
   empty.on("headers", () => assert.fail("Unexpected interim response for an empty list"));
@@ -67,6 +87,11 @@ export default async function uploads({ session, h2 }) {
   for await (const chunk of early) message += chunk;
   assert.equal(message, "upload declined");
   assert.equal(early.rstCode, 0);
+
+  // The handler can abandon the upload without closing its response.
+  const prefix = await h2("/read-one", "POST", "A" + "x".repeat(131073));
+  assert.equal(prefix.data, "65 true");
+  assert.equal((await h2("/")).data, "HTTP/2.0");
 
   // A header-only response can finish before the handler reads the upload.
   const suffix = "x".repeat(131073);

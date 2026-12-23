@@ -94,6 +94,8 @@ module Kemal::HTTP2
           accept = @context.request.headers["Accept-Encoding"]?
           coding = Kemal::Utils.select_content_coding(accept, {"gzip", "deflate"})
           return unless coding && coding != "identity"
+          # Re-encoding would invalidate an application-supplied digest.
+          return if DIGEST_FIELDS.any? { |name| headers.has_key?(name) }
 
           headers.delete("Content-Length")
           Kemal::Utils.set_content_coding(headers, coding)

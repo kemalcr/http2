@@ -2,6 +2,59 @@ require "spec"
 require "../src/http2"
 
 describe Kemal::HTTP2::Response do
+  it "replaces an invalid Content-Length before committing the headers" do
+    ["", "-1", "+3", "3x", "9223372036854775808", ["3", "4"], "3, 4", "3,"].each do |value|
+      events = Channel(Kemal::HTTP2::Event).new(2)
+      response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
+      response.headers["Content-Length"] = value
+      response.headers["X-Draft"] = "drop"
+      response.flush
+      event = events.receive.as(Kemal::HTTP2::Headers)
+      event.fields.should eq([{":status", "500"}, {"content-length", "0"}])
+      event.final.should be_true
+      response.close
+    end
+  end
+
+  it "combines matching field lines and list members into one checked length" do
+    events = Channel(Kemal::HTTP2::Event).new(2)
+    response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
+    response.headers["Content-Length"] = [" 3\t", "3, 3"]
+    response.flush
+    event = events.receive.as(Kemal::HTTP2::Headers)
+    event.fields.should eq([{":status", "200"}, {"content-length", "3"}])
+    event.final.should be_false
+    expect_raises(IO::Error, "Incomplete response") { response.close }
+  end
+
+  it "rejects a buffered length mismatch before sending a successful status" do
+    [0, 2, 4].each do |length|
+      events = Channel(Kemal::HTTP2::Event).new(2)
+      response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
+      response.content_length = length
+      response.print "abc"
+      response.close
+      event = events.receive.as(Kemal::HTTP2::Headers)
+      event.fields.should eq([{":status", "500"}, {"content-length", "0"}])
+      event.final.should be_true
+    end
+  end
+
+  it "ignores lengths excluded from the final header block" do
+    [{200, true}, {204, false}, {205, false}].each do |status, streamed|
+      events = Channel(Kemal::HTTP2::Event).new(2)
+      response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
+      response.status_code = status
+      response.headers["Connection"] = "Content-Length" if streamed
+      response.headers["Content-Length"] = "invalid"
+      response.close
+      event = events.receive.as(Kemal::HTTP2::Headers)
+      event.fields.should eq([{":status", status.to_s}])
+      event.final.should eq(!streamed)
+      events.receive.as(Kemal::HTTP2::Output).final.should be_true if streamed
+    end
+  end
+
   it "preserves the encoding of an output wrapper when replacing a response" do
     events = Channel(Kemal::HTTP2::Event).new(1)
     response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
@@ -18,9 +71,11 @@ describe Kemal::HTTP2::Response do
     response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
     response.content_length = 6
     response.headers["ETag"] = %("committed")
+    response.headers["Content-Digest"] = "committed"
     response.flush
     response.discard_unsent_body.should be_false
     response.headers["ETag"].should eq(%("committed"))
+    response.headers["Content-Digest"].should eq("committed")
     response.headers["Content-Length"].should eq("6")
     expect_raises(IO::Error, "Incomplete response") { response.close }
   end

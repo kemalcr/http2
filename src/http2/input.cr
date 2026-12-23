@@ -33,6 +33,7 @@ module Kemal::HTTP2
     def push(bytes : Bytes)
       return if bytes.empty?
       @lock.synchronize do
+        return if @done
         raise IO::Error.new("Request exceeded its window") if @size + bytes.size > WINDOW
         grow(@size + bytes.size) if @size + bytes.size > @buffer.size
         start = (@offset + @size) % @buffer.size
@@ -40,10 +41,12 @@ module Kemal::HTTP2
         bytes[0, n].copy_to(@buffer + start)
         (bytes + n).copy_to(@buffer)
         @size += bytes.size
-      end
-      select
-      when @ready.send(nil)
-      else
+        # A handler can close the body while the session is pushing a
+        # chunk. Publish readiness before finish can close the channel.
+        select
+        when @ready.send(nil)
+        else
+        end
       end
     end
 
@@ -56,6 +59,16 @@ module Kemal::HTTP2
       @ready.close
     end
 
+    # Closing the request body abandons the remaining upload locally.
+    # The handler can still send its response on the same stream.
+    def close : Nil
+      finish(cancelled: true)
+    end
+
+    def closed? : Bool
+      @lock.synchronize { @cancelled }
+    end
+
     # The handler may keep the request alive after finishing its upload.
     # Caller holds @lock and no more body bytes are expected.
     private def release_buffer
@@ -66,6 +79,7 @@ module Kemal::HTTP2
     def read(slice : Bytes) : Int32
       return 0 if slice.empty?
       loop do
+        credit = 0
         count = @lock.synchronize do
           raise IO::Error.new("Request cancelled") if @cancelled
           return 0 if @size == 0 && @done
@@ -80,20 +94,37 @@ module Kemal::HTTP2
             release_buffer if @size.zero?
             return n
           end
-          n
-        end
-        if count > 0
-          @credit += count
+          @credit += n
           if @credit >= 16_384
-            @events.send(Consumed.new(@id, @credit))
+            credit = @credit
             @credit = 0
           end
-          return count
+          n
         end
+        return_credit(credit) if credit > 0
+        return count if count > 0
         @ready.receive?
       end
+    end
+
+    # The queue may be full when the session receives the last frame.
+    # A readiness signal only asks us to recheck the ring on the next
+    # read. Closing the channel makes outstanding stream credit obsolete.
+    private def return_credit(size)
+      event = Consumed.new(@id, size)
+      loop do
+        select
+        when @events.send(event)
+          return
+        when @ready.receive?
+          next unless @ready.closed?
+          raise IO::Error.new("Request cancelled") if closed?
+          return
+        end
+      end
     rescue Channel::ClosedError
-      raise IO::Error.new("Connection closed")
+      # A normal close preserves bytes already delivered to this read.
+      raise IO::Error.new("Connection closed") unless @lock.synchronize { @done && !@cancelled }
     end
 
     def write(slice : Bytes) : Nil

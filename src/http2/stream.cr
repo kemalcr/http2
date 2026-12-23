@@ -76,7 +76,7 @@ module Kemal::HTTP2
     def submit(fields, final, *, interim = false, keep_input = false)
       check_open
       @keep_input = true if final && keep_input && @input
-      @events.send(Headers.new(@id, fields, final, interim))
+      enqueue(Headers.new(@id, fields, final, interim))
     rescue Channel::ClosedError
       raise IO::Error.new("Connection closed")
     end
@@ -85,14 +85,15 @@ module Kemal::HTTP2
     # closes the acknowledgement channel even if the peer's window is zero.
     def write(bytes : Bytes, final : Bool)
       check_open
-      @events.send(Output.new(@id, bytes, final))
+      return if bytes.empty? && !final
+      enqueue(Output.new(@id, bytes, final))
       @sent.receive unless bytes.empty?
     rescue Channel::ClosedError
       raise IO::Error.new("HTTP/2 stream closed")
     end
 
     def reset(code : UInt32 = LibKemalH2::INTERNAL_ERROR)
-      @events.send(Reset.new(@id, code)) unless @sent.closed?
+      enqueue(Reset.new(@id, code)) unless @sent.closed?
     rescue Channel::ClosedError
     end
 
@@ -131,6 +132,17 @@ module Kemal::HTTP2
       end
       @progress = Kemal::HTTP2.now
       LibC::SSizeT.new(n)
+    end
+
+    # A stream can close while its writer is blocked behind other streams.
+    # The single writer has consumed any previous acknowledgement and the
+    # next one cannot arrive until the session has accepted this event.
+    private def enqueue(event)
+      select
+      when @events.send(event)
+      when @sent.receive?
+        raise Channel::ClosedError.new
+      end
     end
 
     private def check_open

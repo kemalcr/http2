@@ -40,6 +40,24 @@ module Kemal::HTTP2
       super(->handle_fallback(HTTP::Server::Context))
     end
 
+    def max_headers_size=(size : Int32) : Int32
+      validate_byte_limit("max_headers_size", size)
+      super
+    end
+
+    def max_request_line_size=(size : Int32) : Int32
+      validate_byte_limit("max_request_line_size", size)
+      super
+    end
+
+    # HTTP/2 advertises an unsigned header budget. The HTTP/1.1 parser
+    # reads up to size + 1 bytes when a line spans multiple buffers.
+    private def validate_byte_limit(name, size)
+      unless 0 <= size < Int32::MAX
+        raise ArgumentError.new("#{name} must be between 0 and #{Int32::MAX - 1}")
+      end
+    end
+
     # All accepted sockets, including TLS negotiation and HTTP/1.1 fallback.
     def active_connections : Int32
       @guard.synchronize { @connections }

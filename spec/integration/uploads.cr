@@ -5,6 +5,13 @@ post "/early" do |env|
   "upload declined"
 end
 
+post "/read-one" do |env|
+  body = env.request.body.not_nil!
+  first = body.read_byte
+  body.close
+  "#{first} #{body.closed?}"
+end
+
 flushed_upload = Channel(String).new(1)
 post "/upload-after-flush" do |env|
   env.response.status_code = env.params.query["status"].to_i

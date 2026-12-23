@@ -15,6 +15,7 @@ module Kemal::HTTP2
     @last_id = 0
     @last_reset_id = 0
     @input = FrameInput.new
+    @fragment_id : Int32?
     @sequenced = true # The initial frame must be SETTINGS.
     @activity = Kemal::HTTP2.now
     @transport : Transport
@@ -92,6 +93,9 @@ module Kemal::HTTP2
         @transport.receive(event) do |bytes|
           @input.feed(bytes) do |part, payload_size|
             next if payload_size && handled_control?(part, payload_size)
+            if (id = @fragment_id) && (stream = @streams[id]?)
+              stream.progress = @activity
+            end
             n = LibKemalH2.receive(@native, part, part.size)
             check(n)
             raise IO::Error.new("Incomplete input processing") if n != part.size

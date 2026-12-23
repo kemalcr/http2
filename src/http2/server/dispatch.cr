@@ -1,17 +1,17 @@
 module Kemal::HTTP2
   class Server < HTTP::Server
     # :nodoc:
-    def dispatch_stream(stream, remote, local, &finished : ->)
+    def dispatch_stream(stream, remote, local, *, expects_continue = false, &finished : ->)
       spawn do
         begin
-          handle_stream(stream, remote, local)
+          handle_stream(stream, remote, local, expects_continue)
         ensure
           finished.call
         end
       end
     end
 
-    private def handle_stream(stream, remote, local)
+    private def handle_stream(stream, remote, local, expects_continue)
       response = Kemal::HTTP2::Response.new(stream, stream.method == "HEAD")
       if stream.method == "CONNECT"
         response.respond_with_status(501)
@@ -28,6 +28,11 @@ module Kemal::HTTP2
         return
       end
 
+      # Invite the upload only after the header-only checks have passed.
+      # The session sends this event before any output from the handler.
+      if expects_continue && stream.input
+        stream.submit([{":status", "100"}], final: false, interim: true)
+      end
       @handler.call(context_for(request, response, remote, local))
       response.close
     rescue ex : IO::Error | HTTP::Server::ClientError

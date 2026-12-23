@@ -18,21 +18,47 @@ export default async function headers({ session, h2 }) {
     assert.equal(headers[field], undefined);
   }
 
-  // Use a small server-side header budget to exercise both callbacks with
-  // ordinary metadata. Trailers count against the same request budget.
+  // Each field costs its name and value in bytes plus 32 bytes. Use an
+  // explicit authority so the boundary doesn't depend on the local port.
+  const base = { ":scheme": "https", ":authority": "example.org" };
+  const budget = fields => Object.entries(fields).reduce(
+    (left, [name, value]) => left - name.length - value.length - 32,
+    session.remoteSettings.maxHeaderListSize,
+  );
   for (const trailers of [false, true]) {
-    const metadata = { "x-note": "a".repeat(900) };
-    const stream = trailers
-      ? session.request({ ":method": "POST", ":path": "/echo" }, { waitForTrailers: true })
-      : session.request({ ":path": "/", ...metadata });
-    const closed = once(stream, "close");
-    if (trailers) {
-      stream.once("wantTrailers", () => stream.sendTrailers(metadata));
-      stream.end("hello");
+    const initial = trailers
+      ? { ...base, ":method": "POST", ":path": "/echo" }
+      : { ...base, ":method": "GET", ":path": "/" };
+    const remaining = budget({ ...initial, "x-note": "" });
+    function request(size) {
+      const metadata = { "x-note": "a".repeat(size) };
+      if (!trailers) return session.request({ ...initial, ...metadata });
+      const upload = session.request(initial, { waitForTrailers: true });
+      upload.once("wantTrailers", () => upload.sendTrailers(metadata));
+      upload.end("hello");
+      return upload;
     }
+
+    const exact = request(remaining);
+    const [response] = await once(exact, "response");
+    assert.equal(response[":status"], 200);
+    let data = "";
+    for await (const part of exact) data += part;
+    assert.equal(data, trailers ? "hello" : "HTTP/2.0");
+
+    const stream = request(remaining + 1);
+    stream.on("response", () => assert.fail("Over-budget request received a response"));
+    const closed = once(stream, "close");
     stream.resume();
-    await closed;
-    assert.equal(stream.rstCode, constants.NGHTTP2_CANCEL);
+    try {
+      await closed;
+      assert.equal(stream.rstCode, constants.NGHTTP2_CANCEL);
+    } catch (error) {
+      // Some libnghttp2 builds enforce the advertised limit before our
+      // header callback. Only the initial block exceeds it on its own.
+      if (trailers || error.code !== "ERR_HTTP2_STREAM_ERROR") throw error;
+      assert.equal(stream.rstCode, constants.NGHTTP2_PROTOCOL_ERROR);
+    }
     assert.equal((await h2("/")).data, "HTTP/2.0");
   }
   console.log("Header and trailer limits preserve the session");

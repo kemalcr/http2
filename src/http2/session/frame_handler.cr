@@ -10,10 +10,16 @@ module Kemal::HTTP2
     private def handled_control?(bytes, payload_size) : Bool
       kind = bytes[3]
       sequenced = @sequenced
-      @sequenced = kind.in?(LibKemalH2::HEADERS, LibKemalH2::CONTINUATION) && !bytes[4].bits_set?(LibKemalH2::END_HEADERS)
+      header = kind.in?(LibKemalH2::HEADERS, LibKemalH2::CONTINUATION)
+      @sequenced = header && !bytes[4].bits_set?(LibKemalH2::END_HEADERS)
+      # The native frame callback waits for a complete DATA frame or
+      # header block. Track the stream across intermediate TLS reads.
+      id = identifier(bytes + 5)
+      @fragment_id = if @sequenced || (@input.fragmented? && (header || kind == LibKemalH2::DATA))
+                       id
+                     end
       return false if sequenced
 
-      id = identifier(bytes + 5)
       case kind
       when LibKemalH2::WINDOW_UPDATE
         # libnghttp2 can escalate a stream overflow to a connection error.

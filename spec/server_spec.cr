@@ -86,6 +86,7 @@ private def enable_test_server(tls)
   server.fallback_timeout.should eq(1.second)
   Kemal.config.handlers.count(late).should eq(1)
   server.max_headers_size = 1024
+  server.max_request_line_size = 512
   server
 end
 
