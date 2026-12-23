@@ -257,15 +257,16 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   mismatch detected during streaming resets the affected stream.
 - With Kemal's `gzip true`, HTTP/2 negotiates gzip, deflate or identity
   using Kemal's quality values and preserves existing `Vary` fields.
-  Dynamic compression skips pre-encoded bodies, 206 responses and
-  fixed-length responses with `Accept-Ranges`, so `send_file` can use the
-  stored size for HEAD. Dynamic gzip output uses a zero timestamp to
-  keep the bytes stable across requests.
+  Dynamic compression skips pre-encoded bodies, 206 responses, bodies
+  with a digest field and fixed-length responses with `Accept-Ranges`.
+  This lets `send_file` use the stored size for HEAD. Dynamic gzip output
+  uses a zero timestamp to keep the bytes stable across requests.
   A flush before the first body byte selects identity for both GET and
   HEAD. HTTP/1.1 keeps Crystal's compression middleware.
 - On HTTP/2, `discard_unsent_body` clears the buffered body, any pending
-  dynamic compression and the previous `ETag` and `Last-Modified` fields.
-  Set validators for the replacement after the discard succeeds.
+  dynamic compression and the previous `ETag`, `Last-Modified`,
+  `Content-Digest`, `Repr-Digest`, `Digest` and `Content-MD5` fields.
+  Set validators and digests for the replacement after the discard succeeds.
 - The adapter trims leading and trailing spaces and horizontal tabs from
   each outgoing field value. It preserves internal whitespace and repeated
   fields. See [RFC 9113 §8.2.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2.1).

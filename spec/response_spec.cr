@@ -71,9 +71,11 @@ describe Kemal::HTTP2::Response do
     response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
     response.content_length = 6
     response.headers["ETag"] = %("committed")
+    response.headers["Content-Digest"] = "committed"
     response.flush
     response.discard_unsent_body.should be_false
     response.headers["ETag"].should eq(%("committed"))
+    response.headers["Content-Digest"].should eq("committed")
     response.headers["Content-Length"].should eq("6")
     expect_raises(IO::Error, "Incomplete response") { response.close }
   end

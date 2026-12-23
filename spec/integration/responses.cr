@@ -1,3 +1,5 @@
+require "digest/sha256"
+
 headers_ack = Channel(Nil).new(1)
 get "/flush-headers" do |env|
   env.response.cookies["stage"] = HTTP::Cookie.new("stage", "started")
@@ -63,6 +65,8 @@ end
 
 get "/buffered-error" do |env|
   env.response.headers["X-Request-Id"] = "kept"
+  env.response.headers["Content-MD5"] = "old"
+  env.response.headers["Digest"] = "sha-256=old"
   env.response.headers["ETag"] = %("draft")
   env.response.headers["Last-Modified"] = "Wed, 21 Oct 2015 07:28:00 GMT"
   env.response.headers["Content-Encoding"] = "gzip"
@@ -74,9 +78,16 @@ end
 get "/replace-body" do |env|
   response = env.response
   response.headers["ETag"] = %("draft")
+  digest = "sha-256=:#{Base64.strict_encode(Digest::SHA256.digest("draft-"))}:"
+  response.headers["Content-Digest"] = digest
+  response.headers["Repr-Digest"] = digest
   response.headers["Last-Modified"] = "Wed, 21 Oct 2015 07:28:00 GMT"
   response.print "draft-"
   raise "could not discard draft" unless response.discard_unsent_body
+  if env.params.query["digest"]?
+    name = env.params.query["digest"] == "content" ? "Content-Digest" : "Repr-Digest"
+    response.headers[name] = "sha-256=:#{Base64.strict_encode(Digest::SHA256.digest("final"))}:"
+  end
   "final"
 end
 

@@ -1,4 +1,6 @@
 module Kemal::HTTP2
+  private DIGEST_FIELDS = {"Content-Digest", "Repr-Digest", "Digest", "Content-MD5"}
+
   # Send a 103 without committing the final response. A route shared with
   # HTTP/1.1 can continue normally when hints are unavailable.
   def self.early_hints(context : HTTP::Server::Context, headers : HTTP::Headers) : Bool
@@ -34,6 +36,7 @@ module Kemal::HTTP2
       {% end %}
       headers.delete("ETag")
       headers.delete("Last-Modified")
+      DIGEST_FIELDS.each { |name| headers.delete(name) }
       headers.delete("Content-Length")
       # A failed download must not turn the error page into an attachment.
       headers.delete("Content-Disposition")
