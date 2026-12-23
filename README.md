@@ -5,9 +5,9 @@ over TLS. Clients can negotiate `h2` or `http/1.1` on the same listener. Clients
 without ALPN use Crystal's HTTP/1.1 processor. Each HTTP/2 stream gets its
 own Kemal context and runs through the normal middleware and route chain.
 
-This is an experimental alpha for integration testing. Installing
+This first beta is intended for integration and deployment testing. Installing
 Kemal alone leaves its dependencies, compiler requirements and listener
-unchanged. See the [alpha notes](docs/alpha.md) for compatibility and
+unchanged. See the [release notes](docs/release-notes.md) for compatibility and
 validation limits.
 
 ## Requirements
@@ -44,13 +44,13 @@ Commit the application's `shard.lock` to pin the revision.
 dependencies:
   http2:
     github: kemalcr/http2
-    version: 0.1.0-alpha.3
+    version: 0.1.0-beta.1
 ```
 
 To test a sibling checkout, replace `github: kemalcr/http2` with
 `path: ../http2` and keep the explicit prerelease version.
 
-Upgrading from an earlier alpha? See the [upgrade guide](docs/alpha.md#upgrading-to-010-alpha3).
+Upgrading from an alpha? Review the [new listener defaults](docs/release-notes.md#upgrading-to-010-beta1) first.
 Shards cannot resolve this adapter and `ysbaddaden/http2` in the same
 dependency graph because both use the name `http2`.
 

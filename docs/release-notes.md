@@ -1,15 +1,34 @@
-# 0.1.0-alpha.3
+# 0.1.0-beta.1
 
-This experimental adapter adds HTTP/2 over TLS with HTTP/1.1 fallback to
+This beta adds HTTP/2 over TLS with HTTP/1.1 fallback to
 Kemal 1.15.x. It requires libnghttp2 and a compatible OpenSSL runtime.
 Use a dedicated TLS context and call `Kemal::HTTP2.enable(tls)` after
 registering routes and middleware. Applications that pre-bind a listener
 should call `bind_tls` on the returned server with the same context.
 Let `Kemal.run` return after `Kemal.stop` so the listener can drain.
 
-## Unreleased
+## Upgrading to 0.1.0-beta.1
 
-Security hardening. Check these changes before upgrading.
+From alpha.2 or alpha.3, set the `http2` version to `0.1.0-beta.1` in `shard.yml`,
+run `shards update http2` and commit the updated `shard.lock`. The entry
+point and minimum Crystal version are unchanged. Review the new per-client
+limits and timeouts below before rolling out the beta.
+
+For versions before alpha.2, the shard and entry point have also changed.
+
+1. Replace the `kemal-http2` dependency with [the new `http2` entry](../README.md#add-to-a-kemal-app)
+   using `github: kemalcr/http2` and `version: 0.1.0-beta.1`.
+2. Change `require "kemal-http2"` to `require "http2"`.
+3. Run `shards install`, check the source and version in `shard.lock`,
+   and commit the updated lockfile in your application.
+
+If your application already depends on `ysbaddaden/http2`, including
+through another shard, Shards cannot resolve both sources under the same
+name.
+
+## Changes in 0.1.0-beta.1
+
+### Listener limits and request handling
 
 - An authority that cannot be parsed resets its own stream. Before, a port
   such as `99999999999` next to a different `Host` ended the connection and
@@ -17,10 +36,11 @@ Security hardening. Check these changes before upgrading.
 - `handshake_timeout` now covers the whole TLS negotiation. The new
   `headers_timeout` option (30 seconds) bounds a request head. A peer can no
   longer hold a connection by sending one byte at a time.
-- One client address can hold at most three quarters of the connections and
-  handlers. Before, two connections trickling 100 uploads each could occupy
-  every handler. Behind a proxy, pass `nil` for the new
-  `max_client_connections` and `max_client_handlers` options.
+- With the default settings, one client address can hold 192 of 256
+  connections and 100 of 128 handlers. If all requests come from a single
+  proxy, configure per-client limits there and pass `nil` for both
+  `max_client_connections` and `max_client_handlers` on the listener.
+  See [operating the server](../README.md#operating-the-server) for details.
 - `idle_timeout` ignores PING and other control frames. Clients that relied
   on PING to keep an unused connection open receive a GOAWAY.
 - A connection that provokes too many stream resets ends with
@@ -43,6 +63,18 @@ Slow request bodies and slow readers still count as progress, and several
 addresses together can still fill the listener. Set application deadlines
 and lower the per-client limits for public services.
 
+### Streaming and response handling
+
+- The adapter reuses socket read buffers for TLS plaintext and grows
+  small response buffers on demand. See the [buffer measurements](local-validation.md#smaller-http2-buffers).
+- Closing an upload releases unread data. Cancelling a stream wakes
+  blocked writers and readers.
+- HTTP/2 compression accounts for byte ranges, content digests and
+  updated response headers. Replacing a buffered response clears stale
+  download metadata.
+- HTTP/1.1 responses signal `Connection: close` when request body bytes
+  remain unread and the response headers can still be changed.
+
 ## Changes in 0.1.0-alpha.3
 
 - Error pages no longer inherit `Content-Range` from a discarded 416
@@ -53,24 +85,6 @@ and lower the per-client limits for public services.
   handler closes the response or returns.
 - Contributors can [run selected TLS scenarios](../README.md#check-locally)
   in parallel with a separate listener for each scenario.
-
-## Upgrading to 0.1.0-alpha.3
-
-From alpha.2, set the `http2` version to `0.1.0-alpha.3` in `shard.yml`,
-run `shards update http2` and commit the updated `shard.lock`. The entry
-point, listener API and minimum Crystal version are unchanged.
-
-For versions before alpha.2, the shard and entry point have also changed.
-
-1. Replace the `kemal-http2` dependency with [the new `http2` entry](../README.md#add-to-a-kemal-app)
-   using `github: kemalcr/http2` and `version: 0.1.0-alpha.3`.
-2. Change `require "kemal-http2"` to `require "http2"`.
-3. Run `shards install`, check the source and version in `shard.lock`,
-   and commit the updated lockfile in your application.
-
-If your application already depends on `ysbaddaden/http2`, including
-through another shard, Shards cannot resolve both sources under the same
-name.
 
 ## Changes in 0.1.0-alpha.1
 
@@ -106,7 +120,7 @@ Linux amd64. The previous amd64 VM ran under Rosetta. The macOS memory
 increase in an experimental TCP configuration remains unexplained.
 The adapter enables TCP_NODELAY only on Linux.
 
-The alpha excludes h2c, HTTP/2 WebSockets, CONNECT tunnels, server push
+The beta excludes h2c, HTTP/2 WebSockets, CONNECT tunnels, server push
 and application access to trailers. No change to the Kemal repository
 is required. To revert, restore the app's original listener binding,
 remove the adapter dependency and rebuild with the original lockfile.
