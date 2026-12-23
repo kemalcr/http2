@@ -82,17 +82,15 @@ export default async function responses({ session, h1, h2, withoutZlib }) {
     for await (const part of stream) parts.push(part);
     const body = Buffer.concat(parts);
     const encoded = process.env.SPEC_GZIP && !withoutZlib && coding !== "identity";
+    assert.equal(headers["x-draft-encoding"], encoded ? coding : "identity");
     assert.equal(headers["content-encoding"], encoded ? coding : undefined);
     const decode = coding === "gzip" ? gunzipSync : inflateSync;
     assert.equal((encoded ? decode(body) : body).toString(), "final");
     assert.equal(headers.etag, undefined);
-    assert.equal(headers["content-digest"], undefined);
-    assert.equal(headers["repr-digest"], undefined);
     assert.equal(headers["last-modified"], undefined);
     const head = await h2("/replace-body", "HEAD", undefined, undefined, accept);
     assert.equal(head.headers.etag, undefined);
-    assert.equal(head.headers["content-digest"], undefined);
-    assert.equal(head.headers["repr-digest"], undefined);
+    assert.equal(head.headers["x-draft-encoding"], headers["x-draft-encoding"]);
     assert.equal(head.headers["last-modified"], undefined);
     assert.equal(head.headers["content-encoding"], headers["content-encoding"]);
     assert.equal(head.headers["content-length"], String(body.length));
@@ -101,15 +99,18 @@ export default async function responses({ session, h1, h2, withoutZlib }) {
   const digest = "sha-256=:" + createHash("sha256").update("final").digest("base64") + ":";
   for (const [type, coding] of [["content", "gzip"], ["repr", "deflate"]]) {
     const name = type + "-digest";
+    const discarded = type === "content" ? "repr-digest" : "content-digest";
     const path = "/replace-body?digest=" + type;
     const accept = { "accept-encoding": coding };
     const reply = await h2(path, "GET", undefined, undefined, accept);
-    assert.equal(reply.headers[name], digest);
-    assert.equal(reply.headers["content-encoding"], undefined);
     assert.equal(reply.data, "final");
     const head = await h2(path, "HEAD", undefined, undefined, accept);
-    assert.equal(head.headers[name], digest);
-    assert.equal(head.headers["content-encoding"], undefined);
+    for (const { headers } of [reply, head]) {
+      assert.equal(headers["x-draft-encoding"], "identity");
+      assert.equal(headers[discarded], undefined);
+      assert.equal(headers[name], digest);
+      assert.equal(headers["content-encoding"], undefined);
+    }
     assert.equal(head.headers["content-length"], String(Buffer.byteLength(reply.data)));
   }
 

@@ -78,14 +78,18 @@ end
 get "/replace-body" do |env|
   response = env.response
   response.headers["ETag"] = %("draft")
-  digest = "sha-256=:#{Base64.strict_encode(Digest::SHA256.digest("draft-"))}:"
-  response.headers["Content-Digest"] = digest
-  response.headers["Repr-Digest"] = digest
+  digest_type = env.params.query["digest"]?
+  if digest_type
+    digest = "sha-256=:#{Base64.strict_encode(Digest::SHA256.digest("draft-"))}:"
+    response.headers["Content-Digest"] = digest
+    response.headers["Repr-Digest"] = digest
+  end
   response.headers["Last-Modified"] = "Wed, 21 Oct 2015 07:28:00 GMT"
   response.print "draft-"
+  response.headers["X-Draft-Encoding"] = response.headers["Content-Encoding"]? || "identity"
   raise "could not discard draft" unless response.discard_unsent_body
-  if env.params.query["digest"]?
-    name = env.params.query["digest"] == "content" ? "Content-Digest" : "Repr-Digest"
+  if digest_type
+    name = digest_type == "content" ? "Content-Digest" : "Repr-Digest"
     response.headers[name] = "sha-256=:#{Base64.strict_encode(Digest::SHA256.digest("final"))}:"
   end
   "final"
