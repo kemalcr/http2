@@ -3,7 +3,11 @@ import { once } from "node:events";
 import { gunzipSync, inflateSync } from "node:zlib";
 
 export default async function wrappers({ session, h2, withoutZlib }) {
-  for (const mode of ["forward", "implicit", "explicit", "discard", "flush", "reset"]) {
+  const observed = {
+    forward: "draftfinal", discard: "draftfinal", reset: "draft",
+    inner: "draftfinal", outer: "draftfinal",
+  };
+  for (const mode of ["implicit", "explicit", "flush", ...Object.keys(observed)]) {
     const path = "/wrapped/" + mode;
     for (const coding of ["identity", "gzip", "deflate"]) {
       const fields = { "accept-encoding": coding };
@@ -17,7 +21,6 @@ export default async function wrappers({ session, h2, withoutZlib }) {
       const expected = mode === "flush" ? "final-tail" : "final";
       assert.equal((encoded ? decode(body) : body).toString(), expected, mode);
       const head = await h2(path, "HEAD", undefined, undefined, fields);
-      const observed = { forward: "draftfinal", discard: "draftfinal", reset: "draft" };
       for (const reply of [headers, head.headers]) {
         assert.equal(reply[":status"], 200);
         assert.equal(reply["x-observed"], observed[mode] ?? "final");
@@ -28,5 +31,15 @@ export default async function wrappers({ session, h2, withoutZlib }) {
       assert.equal(head.headers["content-length"], String(body.length));
       assert.equal(head.data, "");
     }
+  }
+
+  // On error, gzip restores the middleware's IO before Kemal renders the 500.
+  const expected = await h2("/error");
+  for (const method of ["GET", "HEAD"]) {
+    const error = await h2("/wrapped/inner-error", method, undefined, undefined, { "accept-encoding": "gzip" });
+    assert.equal(error.status, 500);
+    assert.equal(error.headers["content-encoding"], undefined);
+    assert.equal(error.headers["content-length"], String(Buffer.byteLength(expected.data)));
+    assert.equal(error.data, method === "HEAD" ? "" : expected.data);
   }
 }

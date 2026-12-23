@@ -2,23 +2,29 @@ module Kemal::HTTP2
   # The stdlib restores @original_output on reset. Install our body in both
   # slots so that middleware wrapping the output can still be reset.
   class Response < HTTP::Server::Response
-    # An application may wrap the response in an IO that forwards writes
-    # but leaves its destination open. Keep access to the last built-in
-    # layer so its buffer, HEAD count or compressor can still be finalized.
-    @managed_output : IO?
+    # Middleware can insert a non-closing IO between any two of these
+    # layers. Keep each built-in output until it is unwrapped or reset.
+    @head_output : Kemal::HeadRequestHandler::NullIO?
+    {% unless flag?(:without_zlib) %}
+      @encoded_output : CompressHandler::EncodedOutput?
+    {% end %}
 
     def output=(output : IO) : IO
-      if output.is_a?(Body) || output.is_a?(Kemal::HeadRequestHandler::NullIO)
-        @managed_output = output
+      case output
+      when Body
+        @head_output = nil
+      when Kemal::HeadRequestHandler::NullIO
+        @head_output = output
       end
       {% unless flag?(:without_zlib) %}
-        @managed_output = output if output.is_a?(CompressHandler::EncodedOutput)
+        if output.is_a?(CompressHandler::EncodedOutput)
+          @encoded_output = output
+        elsif output.is_a?(Body) || output.is_a?(Kemal::HeadRequestHandler::NullIO) ||
+              @encoded_output.try(&.wraps?(output))
+          @encoded_output = nil
+        end
       {% end %}
       super
-    end
-
-    private def managed_output : IO
-      @managed_output || body_output
     end
 
     private def install_body
