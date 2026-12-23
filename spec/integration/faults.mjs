@@ -76,6 +76,9 @@ export default async function faults(client) {
   }
   // Requests rejected before dispatch must not end a shared connection.
   assert.deepEqual(await provoke(client, () => Buffer.alloc(0), 2400, rejected), { resets: 2400, goaway: undefined });
-  assert.equal((await client.h2("/")).data, "HTTP/2.0");
+  // The probes use separate sockets and can outlast the test server's idle timeout.
+  await client.withFreshClient(async ({ h2 }) => {
+    assert.equal((await h2("/")).data, "HTTP/2.0");
+  });
   console.log("Provoked stream resets are limited per connection");
 }

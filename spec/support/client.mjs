@@ -50,5 +50,6 @@ export async function withClient(t, run) {
     });
   }
 
-  await run({ session, h1, h2, origin, port, tls, withoutZlib: process.argv[4] === "true" });
+  const withFreshClient = callback => withClient(t, callback);
+  await run({ session, h1, h2, origin, port, tls, withFreshClient, withoutZlib: process.argv[4] === "true" });
 }
