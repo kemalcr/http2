@@ -7,7 +7,7 @@ import { connect as connectTLS } from "node:tls";
 
 // Split one request frame across TLS writes. The whole frame takes
 // longer than the stream timeout, but bytes keep arriving throughout.
-async function slowFrame(port, origin, tls, headers) {
+async function slowFrame({ port, origin, tls }, headers) {
   const width = headers ? 64 : 2048;
   const socket = connectTLS({ ...tls, host: "127.0.0.1", port, ALPNProtocols: ["h2"] });
   let timer;
@@ -45,9 +45,22 @@ async function slowFrame(port, origin, tls, headers) {
   }
 }
 
-export default async function timeouts({ session, h2, port, origin, tls }) {
-  // Idle HTTP/1.1 and HTTP/2 connections and a paused download time out
-  // independently while the main HTTP/2 session remains usable.
+// Hold a download on the main session. Reuse that same session as soon
+// as the stream expires, independent of the slower fragmented transfers.
+async function pausedDownload({ session, h2 }) {
+  const { initialWindowSize } = session.localSettings;
+  session.settings({ initialWindowSize: 0 });
+  const blocked = session.request({ ":path": "/cancel" });
+  const reset = once(blocked, "close");
+  await once(blocked, "response");
+  await reset;
+  assert.equal(blocked.rstCode, constants.NGHTTP2_CANCEL);
+  session.settings({ initialWindowSize });
+  assert.equal((await h2("/cancelled")).data, "writer");
+}
+
+export default async function timeouts(client) {
+  const { origin, tls } = client;
   const idleAgent = new Agent({ keepAlive: true, maxSockets: 1 });
   const idleRequest = https(origin + "/", { ...tls, agent: idleAgent });
   idleRequest.end();
@@ -58,28 +71,16 @@ export default async function timeouts({ session, h2, port, origin, tls }) {
   idleReply.resume();
   await once(idleReply, "end");
   const idle = connect(origin, tls);
-  const deadlineClient = connect(origin, { ...tls, settings: { initialWindowSize: 0 } });
-  const idleGoaway = once(idle, "goaway");
-  const blocked = deadlineClient.request({ ":path": "/cancel" });
-  const reset = once(blocked, "close");
   try {
-    await once(blocked, "response");
-    const keepAlive = setInterval(() => session.ping(() => {}), 200);
-    try {
-      const [[reason, lastId]] = await Promise.all([
-        idleGoaway, reset, fallbackExpired, slowFrame(port, origin, tls, false), slowFrame(port, origin, tls, true),
-      ]);
-      assert.equal(reason, 0);
-      assert.equal(lastId, 0);
-      assert.equal(blocked.rstCode, 8);
-      assert.equal((await h2("/cancelled")).data, "writer");
-    } finally {
-      clearInterval(keepAlive);
-    }
+    const [[reason, lastId]] = await Promise.all([
+      once(idle, "goaway"), fallbackExpired, pausedDownload(client),
+      slowFrame(client, false), slowFrame(client, true),
+    ]);
+    assert.equal(reason, 0);
+    assert.equal(lastId, 0);
   } finally {
     idleAgent.destroy();
     idle.destroy();
-    deadlineClient.destroy();
   }
-  console.log("Idle session and blocked response timeouts passed");
+  console.log("Idle sessions, stalled streams and fragmented uploads passed");
 }
