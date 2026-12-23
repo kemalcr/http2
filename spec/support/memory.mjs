@@ -31,6 +31,7 @@ const summary = valid.stdout.trim().split("\n").map(JSON.parse);
 assert.equal(summary[0].firstMedian.rssKiB, 101);
 assert.equal(summary[0].lastMedian.rssKiB, 109);
 assert.equal(summary[3].meanAllocatedPerRoundKiB, 400);
+assert.ok(!Object.hasOwn(summary[3], "firstBatch"));
 const idle = { phase: "idle", round: 3, elapsed: 15, sockets: 1, descriptors: 10, semaphores: 2, rssKiB: 90 };
 const settled = { ...rows.at(-1), phase: "settled", elapsed: 16, allocatedKiB: 1300 };
 const quiet = report([...rows, idle, settled].map(row => ({ ...row, forcedGC: false })));
@@ -42,6 +43,30 @@ function reject(input) {
   assert.equal(result.status, 1, "Accepted an inconsistent profile");
   assert.equal(result.stdout, "", "Printed a partial summary");
 }
+
+// Baseline, then three rounds of 100, 500 and 1,000 sessions and a drain.
+const alive = [null, null, null, 1000, 129, 129, 129, 129, 0, 0, 0, 0, 0];
+const tracked = rows.map((row, i) => ({ ...row, firstBatchAlive: alive[i] }));
+for (const [index, value] of [
+  [0, undefined], [2, 0], [3, 999], [3, 1001], [4, -1], [4, 3.5],
+  [5, null], [6, undefined], [7, 130], [9, 1],
+]) {
+  reject(tracked.map((row, i) => i === index ? { ...row, firstBatchAlive: value } : row));
+}
+reject([...tracked, idle, { ...settled, firstBatchAlive: 1 }]);
+const profile = report([...tracked, idle, { ...settled, firstBatchAlive: 0 }]);
+assert.equal(profile.status, 0, profile.stderr);
+assert.deepEqual(JSON.parse(profile.stdout.split("\n")[3]).firstBatch,
+  { firstDrainAlive: 129, lastDrainAlive: 0, firstZeroDrain: 2 });
+// A quiet period can change reachability after the last drain.
+const delayed = report([
+  ...tracked.slice(0, 5), { ...idle, round: 1 },
+  { ...settled, round: 1, closedStreams: 3007, firstBatchAlive: 0 },
+]);
+assert.equal(delayed.status, 0, delayed.stderr);
+assert.deepEqual(JSON.parse(delayed.stdout.split("\n")[3]).firstBatch,
+  { firstDrainAlive: 129, lastDrainAlive: 129, firstZeroDrain: null });
+
 reject([baseline, rows[2], rows[1], ...rows.slice(3)]);
 reject([...rows, idle, { ...settled, sessions: 1 }]);
 reject([...rows, { ...idle, sockets: 2 }, settled]);
