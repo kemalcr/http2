@@ -62,6 +62,17 @@ private def drip(io, server, &) : Time::Span
   Kemal::HTTP2.now - start
 end
 
+private def with_h2(socket, &)
+  context = OpenSSL::SSL::Context::Client.insecure
+  context.alpn_protocol = "h2"
+  client = OpenSSL::SSL::Socket::Client.new(socket, context, hostname: "localhost")
+  client.alpn_protocol.should eq("h2")
+  client << "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"
+  client.write(Bytes[0, 0, 0, 4, 0, 0, 0, 0, 0])
+  client.flush
+  yield client
+end
+
 private def wait_until_accepted(server)
   until server.active_connections == 1
     sleep 5.milliseconds
@@ -97,6 +108,48 @@ describe "Kemal::HTTP2::Server deadlines" do
         drip(socket, server, &.write_byte(97_u8)).should be >= 400.milliseconds
         server.stats.header_timeouts.should eq(1)
         server.stats.completed_requests.should eq(requests)
+      end
+    end
+  end
+
+  it "bounds an HTTP/2 header block split across frames or TLS records" do
+    with_certificate do |tls|
+      [false, true].each do |continuation|
+        with_server(tls, headers_timeout: 200.milliseconds) do |server, socket|
+          with_h2(socket) do |client|
+            # A complete first field opens the stream and keeps progressing.
+            block = Bytes[0x82, 0x87, 0x84, 0, 1, 97, 0x7f, 0x81, 0x1f]
+            size = continuation ? block.size : 4096
+            client.write(Bytes[0, size >> 8, size & 0xff, 1, 1, 0, 0, 0, 1])
+            client.write(block)
+            client.write(Bytes[0, 15, 0, 9, 4, 0, 0, 0, 1]) if continuation
+            client.flush
+            drip(client, server) do |io|
+              io.write_byte(97_u8)
+              io.flush
+            end.should be < 3.seconds
+          end
+          server.stats.header_timeouts.should eq(1)
+          server.stats.stream_timeouts.should eq(0)
+          server.stats.completed_requests.should eq(0)
+        end
+      end
+    end
+  end
+
+  it "closes an idle HTTP/2 session despite PING frames" do
+    with_certificate do |tls|
+      with_server(tls, idle_timeout: 300.milliseconds) do |server, socket|
+        with_h2(socket) do |client|
+          ping = Bytes.new(17)
+          ping[2] = 8
+          ping[3] = 6
+          drip(client, server) do |io|
+            io.write(ping)
+            io.flush
+          end.should be < 3.seconds
+        end
+        server.stats.idle_timeouts.should eq(1)
       end
     end
   end

@@ -19,6 +19,14 @@ module Kemal::HTTP2
 
     private def expire
       now = Kemal::HTTP2.now
+      # No other frame can interrupt a header block (RFC 9113 §6.10), so a
+      # slow one stalls the peer's whole connection, not only its stream.
+      if (since = @header_since) && now - since >= @server.headers_timeout
+        @header_since = nil
+        @server.record_header_timeout
+        check LibKemalH2.terminate(@native, LibKemalH2::ENHANCE_YOUR_CALM)
+      end
+      # PING and other connection frames do not extend the idle period.
       if !@draining && @streams.empty? && now - @activity >= @server.idle_timeout
         @server.record_idle_timeout
         drain

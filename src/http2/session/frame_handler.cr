@@ -18,6 +18,7 @@ module Kemal::HTTP2
       @fragment_id = if @sequenced || (@input.fragmented? && (header || kind == LibKemalH2::DATA))
                        id
                      end
+      @header_since ||= Kemal::HTTP2.now if @sequenced || (header && @input.fragmented?)
       return false if sequenced
 
       case kind

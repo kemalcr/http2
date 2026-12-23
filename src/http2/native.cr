@@ -92,4 +92,6 @@ lib LibKemalH2
   INTERNAL_ERROR     = 2_u32
   REFUSED_STREAM     = 7_u32
   CANCEL             = 8_u32
+
+  ENHANCE_YOUR_CALM = 11_u32
 end

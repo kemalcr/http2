@@ -132,7 +132,7 @@ Override individual settings with named arguments to `Kemal::HTTP2.enable`.
 | `max_connections` | `256` | Socket limit across all listeners on the server |
 | `max_handlers` | `128` | Running handlers across HTTP/2 and HTTP/1.1 on the server |
 | `max_streams` | `100` | Per connection, caps both open HTTP/2 streams and running handlers, including handlers still running after a reset |
-| `idle_timeout` | `60.seconds` | Idle HTTP/2 connection with no open streams |
+| `idle_timeout` | `60.seconds` | Idle HTTP/2 connection with no open streams. PING and other control frames do not extend it |
 | `stream_timeout` | `120.seconds` | Stream without protocol progress, also the HTTP/2 socket write timeout |
 | `handshake_timeout` | `10.seconds` | Total time for TLS negotiation, also its socket read and write timeout |
 | `fallback_timeout` | `60.seconds` | HTTP/1.1 socket read and write timeout after negotiation, including keep-alive and upgrades |
@@ -166,7 +166,9 @@ heads at the same interval, so a peer sending one byte at a time can't hold
 a connection slot indefinitely. With `fallback_timeout: nil` there is no
 limit on slow HTTP/1.1 request heads.
 Payload fragments of a DATA frame or header block count as progress on
-the receiving stream even before the frame is complete.
+the receiving stream even before the frame is complete. A header block
+that takes longer than `headers_timeout` ends the HTTP/2 connection with
+`ENHANCE_YOUR_CALM`, since no other frame can arrive in the meantime.
 Send SSE heartbeats more frequently than the stream timeout. Set the
 server's `max_headers_size` and `max_request_line_size` before listening to
 adjust the header list and request path limits. Both accept values from

@@ -53,6 +53,11 @@ module Kemal::HTTP2
     end
 
     # :nodoc:
+    def record_header_timeout : Nil
+      @guard.synchronize { @header_timeouts += 1 }
+    end
+
+    # :nodoc:
     def record_stream_close(code : UInt32?) : Nil
       reason = case code
                when nil                            then :disconnected
