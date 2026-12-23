@@ -6,13 +6,17 @@ module Kemal::HTTP2
     private class Fallback
       getter io : IO
       getter raw : IO
+      getter client : Client?
       property busy = false
+      property expired = false
+      # When the connection last started waiting for a complete request head.
+      property waiting_since : Instant = Kemal::HTTP2.now
 
-      def initialize(@io, @raw)
+      def initialize(@io, @raw, @client)
       end
     end
 
-    private def serve_fallback(io, raw)
+    private def serve_fallback(io, raw, client)
       # Keep stricter listener timeouts. These apply to blocking socket I/O
       # between requests, during processing and after HTTP/1.1 upgrades.
       if duration = @fallback_timeout
@@ -24,21 +28,30 @@ module Kemal::HTTP2
       @guard.synchronize do
         return if @stopping
         @handshakes.delete(raw) if raw
-        @fallback[Fiber.current] = Fallback.new(io, raw || io)
+        @fallback[Fiber.current] = Fallback.new(io, raw || io, client)
       end
-      process_fallback(io)
+      begin
+        process_fallback(io)
+      rescue ex : ArgumentError
+        # The stdlib parser raises on an invalid method or Content-Length.
+        # An error after an upgrade belongs to the application instead.
+        raise ex if @guard.synchronize { @fallback[Fiber.current].busy }
+        Kemal::Log.debug(exception: ex) { "Invalid HTTP/1.1 request" }
+        HTTP::Server::Response.new(io).respond_with_status(400)
+        io.flush
+      end
     end
 
     private def handle_fallback(context : HTTP::Server::Context) : Nil
       client = @guard.synchronize do
-        unless admit_handler?
+        current = @fallback[Fiber.current]
+        unless admit_handler?(current.client)
           @rejected_http1_requests += 1
           context.response.status_code = 503
           context.response.headers["Connection"] = "close"
           context.response.content_length = 0
           return
         end
-        current = @fallback[Fiber.current]
         current.busy = true
         current
       end
@@ -60,7 +73,8 @@ module Kemal::HTTP2
         unless context.response.upgrade_handler
           @guard.synchronize do
             client.busy = false
-            finish_handler
+            client.waiting_since = Kemal::HTTP2.now
+            finish_handler(client.client)
           end
         end
       end

@@ -10,6 +10,10 @@ module Kemal::HTTP2
   end
 
   class Response < HTTP::Server::Response
+    # libnghttp2 drops a header block over 64 KiB and leaves the stream open.
+    # Its estimate adds 12 bytes per field. Leave room for a Date field.
+    private MAX_HEADER_BLOCK = 65_536 - 128
+
     private CONNECTION_FIELDS = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te"}
 
     def initialize(@stream : Stream, @head : Bool)
@@ -83,7 +87,9 @@ module Kemal::HTTP2
     # :nodoc:
     def early_hints(headers : HTTP::Headers) : Bool
       return false if wrote_headers? || closed?
-      @stream.submit(fields_for("103", headers, interim: true), final: false, interim: true)
+      fields = fields_for("103", headers, interim: true)
+      return false unless fits_header_block?(fields)
+      @stream.submit(fields, final: false, interim: true)
       true
     end
 
@@ -104,9 +110,14 @@ module Kemal::HTTP2
                else
                  invalid_response("status #{status_code}")
                end
+      fields = invalid_response("header size") unless fits_header_block?(fields)
       body = body_output
       mark_headers_written
       @stream.submit(fields, body.bodyless? || body.declared_length == 0, keep_input: !body.ending?)
+    end
+
+    private def fits_header_block?(fields) : Bool
+      fields.sum(0_i64) { |name, value| name.bytesize.to_i64 + value.bytesize + 12 } <= MAX_HEADER_BLOCK
     end
 
     private def invalid_response(reason)

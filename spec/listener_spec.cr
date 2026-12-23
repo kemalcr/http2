@@ -91,6 +91,40 @@ private def start_upgrade(socket)
   end
 end
 
+# The stdlib raises a plain exception for an unknown address family.
+private class UnknownPeerSocket < TCPSocket
+  @known = false
+
+  def remote_address : Socket::IPAddress
+    return super if @known
+    @known = true
+    raise "Unsupported family type"
+  end
+end
+
+private class QueuedServer
+  include Socket::Server
+  getter queue = Channel(IO).new(2)
+  # Needed by OpenSSL::SSL::Server when the whole suite is compiled together.
+  getter local_address = Socket::IPAddress.new("127.0.0.1", 0)
+
+  def accept : IO
+    queue.receive
+  end
+
+  def accept? : IO?
+    queue.receive?
+  end
+
+  def close : Nil
+    queue.close
+  end
+
+  def closed? : Bool
+    queue.closed?
+  end
+end
+
 describe Kemal::HTTP2::Server do
   it "bounds connections, handlers and fallback I/O by default" do
     server = Kemal::HTTP2::Server.new(ListenerHandler.new)
@@ -126,6 +160,110 @@ describe Kemal::HTTP2::Server do
     expect_raises(ArgumentError) { Kemal::HTTP2::Server.new(ListenerHandler.new, max_streams: 0) }
     expect_raises(ArgumentError) { Kemal::HTTP2::Server.new(ListenerHandler.new, handshake_timeout: 0.seconds) }
     expect_raises(ArgumentError) { Kemal::HTTP2::Server.new(ListenerHandler.new, fallback_timeout: 0.seconds) }
+  end
+
+  it "leaves room for other addresses unless told otherwise" do
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new)
+    server.max_client_connections.should eq(192)
+    server.max_client_handlers.should eq(100)
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new, max_connections: 1, max_handlers: 40, max_streams: 10)
+    server.max_client_connections.should eq(1)
+    server.max_client_handlers.should eq(30)
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new, max_connections: nil, max_handlers: nil)
+    server.max_client_connections.should be_nil
+    server.max_client_handlers.should be_nil
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new, max_client_connections: nil, max_client_handlers: 5)
+    server.max_client_connections.should be_nil
+    server.max_client_handlers.should eq(5)
+    expect_raises(ArgumentError) { Kemal::HTTP2::Server.new(ListenerHandler.new, max_client_connections: 0) }
+    expect_raises(ArgumentError) { Kemal::HTTP2::Server.new(ListenerHandler.new, max_client_handlers: 0) }
+  end
+
+  it "identifies clients by IPv4 address or IPv6 network" do
+    {
+      "192.0.2.1"            => "192.0.2.1",
+      "::ffff:192.0.2.1"     => "192.0.2.1",
+      "2001:db8:1:2:3:4:5:6" => "2001:db8:1:2::/64",
+      "2001:db8:1:2:ffff::9" => "2001:db8:1:2::/64",
+      "2001:db8:1:3::1"      => "2001:db8:1:3::/64",
+      "::1"                  => "0:0:0:0::/64",
+    }.each { |address, key| Kemal::HTTP2::Server.client_key(address).should eq(key) }
+  end
+
+  it "keeps accepting when a peer address cannot be read" do
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new)
+    accepted = QueuedServer.new
+    server.bind(accepted)
+    TCPServer.open("127.0.0.1", 0) do |peers|
+      with_running_listener(server) do
+        2.times do
+          accepted.queue.send(UnknownPeerSocket.new("127.0.0.1", peers.local_address.port))
+          peers.accept do |peer|
+            peer.read_timeout = 2.seconds
+            peer << "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            peer.flush
+            HTTP::Client::Response.from_io(peer).body.should eq("ok")
+          end
+        end
+      end
+    end
+  end
+
+  it "limits connections per address and frees them on close" do
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new, max_connections: 4, max_client_connections: 1)
+    address = server.bind_tcp("127.0.0.1", 0)
+    with_running_listener(server) do
+      2.times do |round|
+        TCPSocket.open(address.address, address.port) do |held|
+          wait_for_listener { server.active_connections == 1 }
+          TCPSocket.open(address.address, address.port) do |extra|
+            extra.read_timeout = 2.seconds
+            extra.read_byte.should be_nil
+          end
+          server.stats.rejected_connections.should eq(round + 1)
+          held << "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+          held.flush
+          HTTP::Client::Response.from_io(held).body.should eq("ok")
+        end
+        wait_for_listener { server.active_connections.zero? }
+        server.@clients.should be_empty
+      end
+    end
+  end
+
+  it "limits handlers per address across connections" do
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new, max_handlers: 4, max_client_handlers: 1)
+    address = server.bind_tcp("127.0.0.1", 0)
+    with_running_listener(server) do
+      TCPSocket.open(address.address, address.port) do |upgraded|
+        start_upgrade(upgraded)
+        TCPSocket.open(address.address, address.port) do |extra|
+          extra.read_timeout = 2.seconds
+          extra << "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+          extra.flush
+          HTTP::Client::Response.from_io(extra).status_code.should eq(503)
+        end
+        # Another address still gets a slot.
+        other = Kemal::HTTP2::Server::Client.new("192.0.2.1")
+        server.reserve_handler(other).should be_true
+        server.release_handler(other)
+        server.stats.rejected_http1_requests.should eq(1)
+      end
+      wait_for_listener { server.active_connections.zero? }
+      server.active_handlers.should eq(0)
+      server.@clients.should be_empty
+    end
+  end
+
+  it "keeps counting a handler after its connection closes" do
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new, max_client_handlers: 1)
+    client = server.@clients["192.0.2.1"] = Kemal::HTTP2::Server::Client.new("192.0.2.1")
+    server.reserve_handler(client).should be_true
+    server.reserve_handler(client).should be_false
+    server.@clients.should_not be_empty
+    server.release_handler(client)
+    server.@clients.should be_empty
+    server.active_handlers.should eq(0)
   end
 
   it "checks byte limits before advertising settings or parsing requests" do
@@ -213,6 +351,30 @@ describe Kemal::HTTP2::Server do
     end
     server.active_connections.should eq(0)
     server.stats.completed_requests.should eq(1)
+  end
+
+  it "answers malformed HTTP/1.1 requests instead of raising on the connection fiber" do
+    with_listener(tls: false) do |server, address|
+      heads = ["-1", "x", "1\r\nContent-Length: 2"].map { |length| "POST / HTTP/1.1\r\nContent-Length: #{length}\r\n" }
+      # Older parsers pass any method to the application.
+      {% if compare_versions(Crystal::VERSION, "1.22.0") >= 0 %}
+        heads << "G@T / HTTP/1.1\r\n"
+      {% end %}
+      heads.each do |head|
+        TCPSocket.open(address.address, address.port) do |socket|
+          socket.read_timeout = 2.seconds
+          # A pipelined request must not run after the malformed one.
+          socket << "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n" << head << "Host: localhost\r\n\r\n" \
+                                                                           "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+          socket.flush
+          HTTP::Client::Response.from_io(socket).body.should eq("ok")
+          HTTP::Client::Response.from_io(socket).status_code.should eq(400)
+          socket.read_byte.should be_nil
+        end
+        wait_for_listener { server.active_connections.zero? }
+      end
+      server.stats.completed_requests.should eq(heads.size)
+    end
   end
 
   it "reuses HTTP/1.1 connections and wakes an idle reader on shutdown" do

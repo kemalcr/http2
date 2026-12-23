@@ -83,9 +83,11 @@ descriptor budget, memory per request, upstream pools and long-lived requests.
 
 Use `Kemal::HTTP2.early_hints` to send a 103 response while preparing the
 final response. Pass only the fields intended for this hint. The helper
-returns `true` when the hint is queued and `false` on HTTP/1.1 or after
-the final response has been committed. A successful hint leaves the final
-status, headers and body available to the handler.
+returns `true` when the hint is queued. It returns `false` on HTTP/1.1,
+after the final response has been committed, or when the fields exceed the
+64 KiB libnghttp2 can send. A final header block over that limit becomes a
+500. A successful hint leaves the final status, headers and body available
+to the handler.
 
 ```crystal
 get "/page" do |env|
@@ -131,11 +133,14 @@ Override individual settings with named arguments to `Kemal::HTTP2.enable`.
 | --- | --- | --- |
 | `max_connections` | `256` | Socket limit across all listeners on the server |
 | `max_handlers` | `128` | Running handlers across HTTP/2 and HTTP/1.1 on the server |
+| `max_client_connections` | 3/4 of `max_connections` | Sockets from one client address |
+| `max_client_handlers` | 3/4 of `max_handlers`, at least `max_streams` | Running handlers for one client address across both protocols |
 | `max_streams` | `100` | Per connection, caps both open HTTP/2 streams and running handlers, including handlers still running after a reset |
-| `idle_timeout` | `60.seconds` | Idle HTTP/2 connection with no open streams |
+| `idle_timeout` | `60.seconds` | Idle HTTP/2 connection with no open streams. PING and other control frames do not extend it |
 | `stream_timeout` | `120.seconds` | Stream without protocol progress, also the HTTP/2 socket write timeout |
-| `handshake_timeout` | `10.seconds` | Socket read and write timeout during TLS negotiation |
+| `handshake_timeout` | `10.seconds` | Total time for TLS negotiation, also its socket read and write timeout |
 | `fallback_timeout` | `60.seconds` | HTTP/1.1 socket read and write timeout after negotiation, including keep-alive and upgrades |
+| `headers_timeout` | `30.seconds` | Total time to receive a request head. HTTP/1.1 adds it to `fallback_timeout`, which covers the wait for the first byte |
 
 **Upgrading from unlimited defaults.** Omitting `max_connections`,
 `max_handlers` or `fallback_timeout` now applies the limits above.
@@ -159,9 +164,32 @@ with `Connection: close`. Neither request enters Kemal middleware.
 Include SSE, upgraded connections and application cleanup in capacity
 planning. Detached background work needs a separate limit.
 
+The per-client limits keep one address from filling the listener with idle
+connections or slow uploads. With the defaults, one client can hold 192
+connections and 100 handlers. A client is an IPv4 address or an IPv6 /64
+network. Lower both limits when browsers connect directly. If all traffic
+arrives through a proxy, load balancer or NAT64 gateway, it shares one
+client. Pass `nil` for both options there and limit clients at the proxy.
+Requests over the limit are refused like those over the listener limits.
+
+Each HTTP/2 connection can make the server reset up to 1,000 started
+requests for protocol errors, plus 33 per second. Beyond that, the session
+ends with `ENHANCE_YOUR_CALM`. This matches the limit libnghttp2 1.57 and
+later apply by default to resets sent by the client. Requests rejected
+before they reach a handler, timeouts and application errors don't count.
+Recent libnghttp2 versions also limit malformed messages on their own, by
+default to 1,000 plus 33 per second in 1.68 and 10,000 plus 330 per second
+in 1.72.
+
 Timeouts must be positive. The session checks inactivity once per second.
+The listener checks the total time for TLS negotiation and HTTP/1.1 request
+heads at the same interval, so a peer sending one byte at a time can't hold
+a connection slot indefinitely. With `fallback_timeout: nil` there is no
+limit on slow HTTP/1.1 request heads.
 Payload fragments of a DATA frame or header block count as progress on
-the receiving stream even before the frame is complete.
+the receiving stream even before the frame is complete. A header block
+that takes longer than `headers_timeout` ends the HTTP/2 connection with
+`ENHANCE_YOUR_CALM`, since no other frame can arrive in the meantime.
 Send SSE heartbeats more frequently than the stream timeout. Set the
 server's `max_headers_size` and `max_request_line_size` before listening to
 adjust the header list and request path limits. Both accept values from
@@ -242,6 +270,8 @@ Counters start at zero for each listener. No metrics endpoint is installed.
 | `refused_streams` | HTTP/2 REFUSED_STREAM resets submitted by the adapter. |
 | `handshake_failures` | Failed TLS handshakes, including timeouts, excluding failures during shutdown. |
 | `idle_timeouts`, `stream_timeouts` | HTTP/2 sessions drained for inactivity and streams cancelled for lack of progress, respectively. |
+| `header_timeouts` | Connections closed for exceeding `headers_timeout`. |
+| `fault_limits` | HTTP/2 connections closed after provoking too many stream resets. |
 | `stream_closures` | Tracked HTTP/2 streams grouped by their final close reason. |
 
 The closure histogram is a copy. Keys are `:no_error`, `:refused`,
@@ -302,11 +332,18 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
 - The adapter trims leading and trailing spaces and horizontal tabs from
   each outgoing field value. It preserves internal whitespace and repeated
   fields. See [RFC 9113 §8.2.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2.1).
+- Request fields with an underscore in the name are dropped on HTTP/2.
+  `HTTP::Headers` treats `_` and `-` as the same character, so `x_real_ip`
+  could otherwise pass for the `X-Real-IP` of a proxy. HTTP/1.1 requests keep
+  Crystal's behavior. Configure the proxy to drop such fields there.
 - When both `Host` and `:authority` are present, the adapter compares host
   names and ports before dispatch. It accounts for hostname case, IPv6
   spelling and the request scheme's default port. Different targets cause
   a stream-local `PROTOCOL_ERROR`. Kemal sees the original `:authority`
-  as `Host`. See [RFC 9113 §8.3.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3.1).
+  as `Host`. Schemes other than `http` and `https` and authorities that
+  contain userinfo fail the same way. libnghttp2 1.68 ends the connection
+  itself for userinfo and other malformed fields.
+  See [RFC 9113 §8.3.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3.1).
 - For requests with an open body and `Expect: 100-continue`, the session
   sends an interim 100 response after admission and request validation,
   before the handler reads the upload.

@@ -96,7 +96,8 @@ File.tempfile("kemal-mixed", ".bin") do |file|
   tls = OpenSSL::SSL::Context::Server.new
   tls.certificate_chain = ENV["TLS_CERT"]
   tls.private_key = ENV["TLS_KEY"]
-  Kemal::HTTP2.enable(tls, max_connections: 1024, max_handlers: 2048, fallback_timeout: 10.seconds)
+  Kemal::HTTP2.enable(tls, max_connections: 1024, max_handlers: 2048, fallback_timeout: 10.seconds,
+    max_client_connections: nil, max_client_handlers: nil)
   Kemal.run
 ensure
   file.delete

@@ -7,15 +7,30 @@ module Kemal::HTTP2
       "HTTP/2.0"
     end
 
+    # libnghttp2 checks the form of :path only when the scheme is http or
+    # https. Any other scheme would hand an unchecked path to middleware.
+    # A valid CONNECT request has no scheme.
+    def self.valid_target?(stream : Stream) : Bool
+      scheme = stream.scheme
+      supported = {"https", "http"}.any? { |name| scheme.compare(name, case_insensitive: true) == 0 }
+      (supported || (scheme.empty? && stream.method == "CONNECT")) && authority_matches?(stream)
+    end
+
     # RFC 9113 §8.3.1. Most clients send just :authority. Only parse
     # authorities when the client supplied two different spellings.
     def self.authority_matches?(stream : Stream) : Bool
-      return true unless authority = stream.authority
-      return true unless host = stream.headers["Host"]?
-      return true if authority == host
+      authority = stream.authority
+      host = stream.headers["Host"]?
+      # Userinfo is not allowed in either field. Some versions of
+      # libnghttp2 accept it as a valid character.
+      return false if authority.try(&.includes?('@')) || host.try(&.includes?('@'))
+      return true if !authority || !host || authority == host
       target = normalize_authority(authority, stream.scheme)
       !target.nil? && target == normalize_authority(host, stream.scheme)
-    rescue URI::Error | ArgumentError
+    rescue
+      # The URI and socket parsers raise several unrelated errors on hostile
+      # input, such as an overflowing port or a scoped IPv6 address. An
+      # escaped exception would end the session and all of its streams.
       false
     end
 

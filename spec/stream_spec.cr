@@ -15,6 +15,22 @@ describe Kemal::HTTP2::Stream do
     events.receive?.should be_nil
   end
 
+  it "reports a peer's cancellation without resolving a backtrace" do
+    events = Channel(Kemal::HTTP2::Event).new(4)
+    stream = Kemal::HTTP2::Stream.new(1, events)
+    stream.start_dispatch(receive_body: true)
+    stream.done(LibKemalH2::CANCEL)
+    [
+      -> { stream.input.not_nil!.read_byte; nil },
+      -> { stream.write("body".to_slice, false) },
+      -> { stream.submit([{":status", "200"}], true) },
+    ].each do |action|
+      error = expect_raises(IO::Error, /closed|cancelled/) { action.call }
+      error.backtrace?.should be_nil
+      error.inspect_with_backtrace.lines.size.should eq(1)
+    end
+  end
+
   it "recognizes both stream cancellation and connection teardown" do
     events = Channel(Kemal::HTTP2::Event).new(1)
     stream = Kemal::HTTP2::Stream.new(1, events)
@@ -190,6 +206,17 @@ describe Kemal::HTTP2::Stream do
     active.headers.has_key?("x-trailer").should be_false
     expect_raises(IO::Error) { active.start_dispatch }
     active.dispatch_state.started?.should be_true
+  end
+
+  it "drops field names that alias a hyphenated name" do
+    stream = Kemal::HTTP2::Stream.new(1, Channel(Kemal::HTTP2::Event).new)
+    { {"x_forwarded_for", "127.0.0.1"}, {"x-forwarded-for", "192.0.2.1"}, {"x-forwarded_for", "127.0.0.1"},
+     {"transfer_encoding", "chunked"}, {"x-id", "a_b"} }.each do |name, value|
+      stream.receive_header(name.to_slice, value.to_slice, 4096) { }.should eq(0)
+    end
+    stream.headers.to_a.should eq([{"x-forwarded-for", ["192.0.2.1"]}, {"x-id", ["a_b"]}])
+    # Dropped fields still use the header budget.
+    stream.receive_header("a_b".to_slice, Bytes.new(4096), 4096) { }.should eq(LibKemalH2::TEMPORAL_CALLBACK_FAILURE)
   end
 
   it "accepts the exact header budget and reports a stream-local failure only once" do

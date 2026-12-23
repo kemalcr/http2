@@ -10,10 +10,10 @@ matching tests together. Paths in the middle column are under `src/http2/`.
 
 | Area | Implementation | Focused checks |
 | --- | --- | --- |
-| Listener limits, statistics and shutdown | `server.cr`, `server/stats.cr` | `listener_spec.cr`, admission, shutdown |
+| Listener limits, deadlines, statistics and shutdown | `server.cr`, `server/clients.cr`, `server/deadlines.cr`, `server/stats.cr` | `listener_spec.cr`, `deadline_spec.cr`, admission, shutdown |
 | TLS and HTTP/1.1 | `server/connection.cr`, `server/fallback.cr`, `compat/` | `transport_spec.cr`, routing, timeouts |
 | Stream admission and Kemal routing | `session/dispatch.cr`, `server/dispatch.cr`, `request.cr` | `request_spec.cr`, admission, headers, forms |
-| Frame processing | `frame_input.cr`, `session/callbacks.cr`, `session/frame_handler.cr` | `frame_input_spec.cr`, headers, hints |
+| Frame processing | `frame_input.cr`, `session/callbacks.cr`, `session/frame_handler.cr`, `session/faults.cr` | `frame_input_spec.cr`, faults, headers, hints |
 | Upload buffering and stream lifetime | `input.cr`, `stream.cr`, `session/lifecycle.cr` | `input_spec.cr`, `stream_spec.cr`, uploads, multipart, cancellation |
 | Response buffering and transmission | `response.cr`, `session/output.cr` | `response_spec.cr`, responses, assets, streaming |
 

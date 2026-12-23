@@ -16,6 +16,8 @@ module Kemal::HTTP2
     property authority : String?
     @field_bytes = 0_i64
     getter dispatch_state = DispatchState::Pending
+    # Stays set when a started stream is rejected later.
+    getter? dispatched = false
     property input : Input?
     property received_end = false
     property deferred = false
@@ -36,6 +38,7 @@ module Kemal::HTTP2
       raise IO::Error.new("Stream is no longer pending") unless @dispatch_state.pending?
       @input = Input.new(@id, @events) if receive_body && !@received_end
       @dispatch_state = DispatchState::Started
+      @dispatched = true
     end
 
     # END_STREAM may arrive with the initial headers, data or trailers.
@@ -70,7 +73,9 @@ module Kemal::HTTP2
       when ":scheme"    then @scheme = text
       when ":authority" then @authority = text
       else
-        @headers.add(key, text) unless key.starts_with?(':')
+        # HTTP::Headers treats "_" and "-" as the same character. A client
+        # could forge a field that a proxy sets or libnghttp2 rejects.
+        @headers.add(key, text) unless key.starts_with?(':') || key.includes?('_')
       end
       0
     end
@@ -84,7 +89,7 @@ module Kemal::HTTP2
       @keep_input = true if final && keep_input && @input
       enqueue(Headers.new(@id, fields, final, interim))
     rescue Channel::ClosedError
-      raise IO::Error.new("Connection closed")
+      raise StreamClosed.new("Connection closed")
     end
 
     # Retain the caller's slice only until libnghttp2 has copied it. A reset
@@ -95,7 +100,7 @@ module Kemal::HTTP2
       enqueue(Output.new(@id, bytes, final))
       @sent.receive unless bytes.empty?
     rescue Channel::ClosedError
-      raise IO::Error.new("HTTP/2 stream closed")
+      raise StreamClosed.new("HTTP/2 stream closed")
     end
 
     def reset(code : UInt32 = LibKemalH2::INTERNAL_ERROR)
@@ -156,7 +161,7 @@ module Kemal::HTTP2
     end
 
     private def check_open
-      raise IO::Error.new("HTTP/2 stream closed") if @reset_queued || @sent.closed?
+      raise StreamClosed.new("HTTP/2 stream closed") if @reset_queued || @sent.closed?
     end
   end
 end

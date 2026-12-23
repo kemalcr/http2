@@ -13,6 +13,8 @@ module Kemal::HTTP2
     handshake_failures : Int64,
     idle_timeouts : Int64,
     stream_timeouts : Int64,
+    header_timeouts : Int64,
+    fault_limits : Int64,
     stream_closures : Hash(Symbol, Int64)
 
   class Server < HTTP::Server
@@ -23,6 +25,8 @@ module Kemal::HTTP2
     @handshake_failures = 0_i64
     @idle_timeouts = 0_i64
     @stream_timeouts = 0_i64
+    @header_timeouts = 0_i64
+    @fault_limits = 0_i64
     @stream_closures = Hash(Symbol, Int64).new(0_i64)
 
     # Take a consistent snapshot using the same lock as admission and release.
@@ -31,7 +35,7 @@ module Kemal::HTTP2
         Stats.new(@connections, @handshakes.size, @sessions.size, @handlers,
           @completed_requests, @rejected_connections, @rejected_http1_requests,
           @refused_streams, @handshake_failures, @idle_timeouts, @stream_timeouts,
-          @stream_closures.dup)
+          @header_timeouts, @fault_limits, @stream_closures.dup)
       end
     end
 
@@ -48,6 +52,16 @@ module Kemal::HTTP2
     # :nodoc:
     def record_stream_timeout : Nil
       @guard.synchronize { @stream_timeouts += 1 }
+    end
+
+    # :nodoc:
+    def record_header_timeout : Nil
+      @guard.synchronize { @header_timeouts += 1 }
+    end
+
+    # :nodoc:
+    def record_fault_limit : Nil
+      @guard.synchronize { @fault_limits += 1 }
     end
 
     # :nodoc:

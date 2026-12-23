@@ -66,10 +66,19 @@ export default async function headers({ session, h2 }) {
   const authority = { ":authority": "EXAMPLE.org:443", host: "example.org" };
   const normalized = await h2("/hello/target?q=ok", "GET", undefined, undefined, authority);
   assert.equal(normalized.data, "target ok EXAMPLE.org:443");
-  const mismatch = session.request({ ":path": "/", ":authority": "example.org", host: "other.example.org" });
-  mismatch.resume();
-  await assert.rejects(once(mismatch, "response"), { code: "ERR_HTTP2_STREAM_ERROR" });
-  assert.equal(mismatch.rstCode, constants.NGHTTP2_PROTOCOL_ERROR);
+  // An unparseable port must not take down the session either.
+  for (const target of ["example.org", "other.example.org:99999999999"]) {
+    const mismatch = session.request({ ":path": "/", ":authority": target, host: "other.example.org" });
+    mismatch.resume();
+    await assert.rejects(once(mismatch, "response"), { code: "ERR_HTTP2_STREAM_ERROR" });
+    assert.equal(mismatch.rstCode, constants.NGHTTP2_PROTOCOL_ERROR);
+    assert.equal((await h2("/")).data, "HTTP/2.0");
+  }
+  // With another scheme libnghttp2 accepts a path without a leading slash.
+  const foreign = session.request({ ":path": "hello/target", ":scheme": "ftp" });
+  foreign.resume();
+  await assert.rejects(once(foreign, "response"), { code: "ERR_HTTP2_STREAM_ERROR" });
+  assert.equal(foreign.rstCode, constants.NGHTTP2_PROTOCOL_ERROR);
   assert.equal((await h2("/")).data, "HTTP/2.0");
-  console.log("Authority comparison preserves the session");
+  console.log("Target validation preserves the session");
 }

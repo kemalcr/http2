@@ -1,4 +1,13 @@
 module Kemal::HTTP2
+  # :nodoc:
+  # Raised in a handler whose stream has ended. Kemal logs the exception, and
+  # a peer can cancel streams cheaply. A backtrace would point to no fault and
+  # let the peer write about 2 KB of log for each request of 90 bytes.
+  class StreamClosed < IO::Error
+    def backtrace? : Array(String)?
+    end
+  end
+
   # The reader transfers the whole mutable buffer to the session fiber.
   # Only the first size bytes contain ciphertext.
   record SocketInput, buffer : Bytes, size : Int32

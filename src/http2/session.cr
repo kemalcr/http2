@@ -17,11 +17,13 @@ module Kemal::HTTP2
     @input = FrameInput.new
     @fragment_id : Int32?
     @sequenced = true # The initial frame must be SETTINGS.
+    # Start of an unfinished header block and of the current idle period.
+    @header_since : Instant?
     @activity = Kemal::HTTP2.now
     @transport : Transport
     @fatal : Exception?
 
-    def initialize(@server : Server, @socket : OpenSSL::SSL::Socket::Server)
+    def initialize(@server : Server, @socket : OpenSSL::SSL::Socket::Server, @client : Server::Client? = nil)
       @transport = Transport.new(@socket)
     end
 
@@ -93,16 +95,17 @@ module Kemal::HTTP2
     private def handle(event)
       case event
       when SocketInput
-        @activity = Kemal::HTTP2.now
+        now = Kemal::HTTP2.now
         @transport.receive(event) do |bytes|
           @input.feed(bytes) do |part, payload_size|
             next if payload_size && handled_control?(part, payload_size)
             if (id = @fragment_id) && (stream = @streams[id]?)
-              stream.progress = @activity
+              stream.progress = now
             end
             n = LibKemalH2.receive(@native, part, part.size)
             check(n)
             raise IO::Error.new("Incomplete input processing") if n != part.size
+            @header_since = nil unless @sequenced || @input.fragmented?
           end
         end
       when Headers

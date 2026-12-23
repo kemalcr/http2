@@ -8,7 +8,7 @@ module Kemal::HTTP2
         reset(stream.id, LibKemalH2::REFUSED_STREAM)
         return
       end
-      unless Request.authority_matches?(stream)
+      unless Request.valid_target?(stream)
         stream.reject
         reset(stream.id, LibKemalH2::PROTOCOL_ERROR)
         return
@@ -30,7 +30,7 @@ module Kemal::HTTP2
         end
       end
       # Admit before sending 100 Continue or starting any application work.
-      unless @server.reserve_handler
+      unless @server.reserve_handler(@client)
         stream.reject
         reset(stream.id, LibKemalH2::REFUSED_STREAM)
         return
@@ -53,7 +53,7 @@ module Kemal::HTTP2
 
     private def finish_handler(*, completed = true)
       @handlers.sub(1)
-      @server.release_handler(completed: completed)
+      @server.release_handler(@client, completed: completed)
     end
   end
 end

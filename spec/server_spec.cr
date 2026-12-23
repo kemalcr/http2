@@ -79,7 +79,7 @@ private def enable_test_server(tls)
   late = RetryMiddleware.new
   Kemal.config.add_handler(late)
 
-  server = Kemal::HTTP2.enable(tls, max_streams: 16, max_handlers: 17,
+  server = Kemal::HTTP2.enable(tls, max_streams: 16, max_handlers: 17, max_client_handlers: nil,
     idle_timeout: 1.second, stream_timeout: 2.seconds, fallback_timeout: 1.second)
   server.max_connections.should eq(256)
   server.max_handlers.should eq(17)

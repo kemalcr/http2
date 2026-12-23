@@ -151,6 +151,24 @@ describe Kemal::HTTP2::Response do
     end
   end
 
+  it "answers 500 when libnghttp2 could not send the header block" do
+    {60_000 => "200", 65_536 => "500"}.each do |size, status|
+      events = Channel(Kemal::HTTP2::Event).new(3)
+      response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
+      context = HTTP::Server::Context.new(HTTP::Request.new("GET", "/"), response)
+      headers = HTTP::Headers{"X-Large" => "x" * size}
+      # A hint is optional, so it is skipped instead.
+      Kemal::HTTP2.early_hints(context, headers).should eq(status == "200")
+      events.receive.as(Kemal::HTTP2::Headers).interim.should be_true if status == "200"
+      response.headers.merge!(headers)
+      response.close
+      final = events.receive.as(Kemal::HTTP2::Headers)
+      final.fields.first.should eq({":status", status})
+      final.fields.any? { |name, _| name == "x-large" }.should eq(status == "200")
+      final.final.should be_true
+    end
+  end
+
   it "combines matching field lines and list members into one checked length" do
     events = Channel(Kemal::HTTP2::Event).new(2)
     response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)

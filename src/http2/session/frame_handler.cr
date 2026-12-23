@@ -18,6 +18,7 @@ module Kemal::HTTP2
       @fragment_id = if @sequenced || (@input.fragmented? && (header || kind == LibKemalH2::DATA))
                        id
                      end
+      @header_since ||= Kemal::HTTP2.now if @sequenced || (header && @input.fragmented?)
       return false if sequenced
 
       case kind
@@ -86,6 +87,7 @@ module Kemal::HTTP2
       if stream = @streams.delete(id)
         @server.record_stream_close(code)
         stream.done(code)
+        record_fault if stream.dispatched? && fault?(code)
       end
       @activity = Kemal::HTTP2.now
     end
