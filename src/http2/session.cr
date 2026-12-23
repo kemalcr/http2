@@ -44,7 +44,7 @@ module Kemal::HTTP2
 
         select
         when event = @events.receive
-          break unless event
+          break if event.is_a?(SocketEOF)
           handle(event)
         when @abort.receive?
           break
@@ -58,6 +58,10 @@ module Kemal::HTTP2
       end
     ensure
       @events.close
+      # A retained request body can keep this channel alive. Drop queued
+      # buffers before releasing writers, without processing their events.
+      while @events.receive?
+      end
       @streams.each_value do |stream|
         @server.record_stream_close(nil)
         stream.done
@@ -81,7 +85,7 @@ module Kemal::HTTP2
     rescue IO::Error | Channel::ClosedError
     ensure
       begin
-        @events.send(nil)
+        @events.send(SocketEOF.new)
       rescue Channel::ClosedError
       end
     end
