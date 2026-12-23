@@ -700,6 +700,35 @@ highest sampled RSS fell from 408,652 to 302,508 KiB. After the final
 collection the updated server still held 274,024 KiB of RSS with an
 estimated 18,552 KiB of heap in use.
 
+### Response buffer growth
+
+A loopback comparison of `055ca7e` and `6d099a2` used Crystal 1.22.3
+release builds with four workers on arm64. A route wrote slices of a
+shared byte array without flushing. The client checked every body,
+inferred Content-Length and a header set after the last write.
+
+Each build served 256 GETs per pattern, eight at a time on one HTTP/2
+connection. The client alternated build order across three passes over
+48 patterns. The table shows the median of the three changes in
+`GC.stats.total_bytes` divided by 256, in KiB per request. This includes
+server work between snapshots. The last write can be shorter.
+
+| Body (bytes) | Write (bytes) | macOS before | macOS after | Ubuntu before | Ubuntu after |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,024 | 1,024 | 38.2 | 7.5 | 38.1 | 7.5 |
+| 1,025 | 512 | 39.5 | 7.5 | 39.4 | 7.4 |
+| 2,048 | 2,048 | 38.3 | 10.3 | 38.3 | 10.4 |
+| 4,096 | 4,096 | 38.1 | 10.1 | 38.0 | 10.1 |
+| 4,097 | 4,097 | 38.1 | 38.1 | 38.1 | 38.0 |
+| 4,098 | 1,024 | 38.0 | 43.4 | 38.1 | 43.4 |
+| 8,192 | 512 | 40.2 | 44.2 | 40.2 | 44.2 |
+| 32,768 | 4,096 | 42.7 | 46.7 | 42.3 | 46.1 |
+
+A single 4,097-byte write skips both small buffers. A response that
+outgrows both stages through short writes can allocate and copy at each
+step. The effect on an application depends on its mix of write sizes.
+These allocation counts do not measure retained memory or throughput.
+
 ### Repeated stream cancellation
 
 Four persistent connections on the same diagnostic build handled 16,000
