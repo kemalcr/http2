@@ -15,7 +15,10 @@ module Kemal::HTTP2
       return true if authority == host
       target = normalize_authority(authority, stream.scheme)
       !target.nil? && target == normalize_authority(host, stream.scheme)
-    rescue URI::Error | ArgumentError
+    rescue
+      # The URI and socket parsers raise several unrelated errors on hostile
+      # input, such as an overflowing port or a scoped IPv6 address. An
+      # escaped exception would end the session and all of its streams.
       false
     end
 

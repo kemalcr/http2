@@ -67,4 +67,11 @@ describe Kemal::HTTP2::Request do
     request.authority_matches?(request_stream("https", "example.org", "example.org:80")).should be_false
     request.authority_matches?(request_stream("https", "example.org", "other.example.org")).should be_false
   end
+
+  it "treats authorities that cannot be parsed as a mismatch" do
+    ["example.org:99999999999", "example.org:2147483648", "example.org:x", "a%25b[::1]", "[::1", ":", "%zz"].each do |value|
+      Kemal::HTTP2::Request.authority_matches?(request_stream("https", value, "example.org")).should be_false
+      Kemal::HTTP2::Request.authority_matches?(request_stream("https", "example.org", value)).should be_false
+    end
+  end
 end
