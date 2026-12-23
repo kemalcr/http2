@@ -131,6 +131,8 @@ Override individual settings with named arguments to `Kemal::HTTP2.enable`.
 | --- | --- | --- |
 | `max_connections` | `256` | Socket limit across all listeners on the server |
 | `max_handlers` | `128` | Running handlers across HTTP/2 and HTTP/1.1 on the server |
+| `max_client_connections` | 3/4 of `max_connections` | Sockets from one client address |
+| `max_client_handlers` | 3/4 of `max_handlers`, at least `max_streams` | Running handlers for one client address across both protocols |
 | `max_streams` | `100` | Per connection, caps both open HTTP/2 streams and running handlers, including handlers still running after a reset |
 | `idle_timeout` | `60.seconds` | Idle HTTP/2 connection with no open streams. PING and other control frames do not extend it |
 | `stream_timeout` | `120.seconds` | Stream without protocol progress, also the HTTP/2 socket write timeout |
@@ -159,6 +161,14 @@ receives [503](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.6.4)
 with `Connection: close`. Neither request enters Kemal middleware.
 Include SSE, upgraded connections and application cleanup in capacity
 planning. Detached background work needs a separate limit.
+
+The per-client limits keep one address from filling the listener with idle
+connections or slow uploads. With the defaults, one client can hold 192
+connections and 100 handlers. A client is an IPv4 address or an IPv6 /64
+network. Lower both limits when browsers connect directly. If all traffic
+arrives through a proxy or load balancer, it shares one address. Pass
+`nil` for both options there and limit clients at the proxy.
+Requests over the limit are refused like those over the listener limits.
 
 Each HTTP/2 connection can make the server reset up to 1,000 streams for
 protocol errors, plus 33 per second. Beyond that, the session ends with

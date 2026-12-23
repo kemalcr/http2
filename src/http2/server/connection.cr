@@ -2,10 +2,13 @@ module Kemal::HTTP2
   class Server < HTTP::Server
     protected def dispatch(io)
       raw = Transport.underlying(io) if io.is_a?(OpenSSL::SSL::Socket::Server)
+      key = client_key(raw || io)
+      client = nil
       # Reserve a slot before spawning so queued handshakes count as well.
       accepted = @guard.synchronize do
         limit = @max_connections
-        if !@stopping && (!limit || @connections < limit)
+        if !@stopping && (!limit || @connections < limit) && (!key || admit_client?(key))
+          client = @clients[key] if key
           @connections += 1
           @handshakes[raw] = Kemal::HTTP2.now if raw
           watch_deadlines
@@ -19,7 +22,7 @@ module Kemal::HTTP2
         disconnect(raw || io)
         return
       end
-      spawn serve(io, raw)
+      spawn serve(io, raw, client)
     end
 
     private def capped_timeout(current, limit)
@@ -47,10 +50,10 @@ module Kemal::HTTP2
       true
     end
 
-    private def serve(io, raw)
+    private def serve(io, raw, client)
       io.sync = false if io.is_a?(IO::Buffered)
       if io.is_a?(OpenSSL::SSL::Socket::Server) && negotiate_http2?(io, raw)
-        session = Session.new(self, io)
+        session = Session.new(self, io, client)
         @guard.synchronize do
           return if @stopping
           @handshakes.delete(raw) if raw
@@ -58,15 +61,15 @@ module Kemal::HTTP2
         end
         session.run
       else
-        serve_fallback(io, raw)
+        serve_fallback(io, raw, client)
       end
     rescue ex : IO::Error | OpenSSL::SSL::Error
       Kemal::Log.debug(exception: ex) { "Connection ended" }
     ensure
-      close_connection(io, raw, session)
+      close_connection(io, raw, session, client)
     end
 
-    private def close_connection(io, raw, session)
+    private def close_connection(io, raw, session, client)
       io.close
     rescue IO::Error | OpenSSL::SSL::Error
       # The peer may already have closed its side of the TLS connection.
@@ -74,8 +77,12 @@ module Kemal::HTTP2
       @guard.synchronize do
         @handshakes.delete(raw) if raw
         @sessions.delete(session) if session
-        if client = @fallback.delete(Fiber.current)
-          finish_handler if client.busy
+        if fallback = @fallback.delete(Fiber.current)
+          finish_handler(client) if fallback.busy
+        end
+        if client
+          client.connections -= 1
+          forget_client(client)
         end
         @connections -= 1
       end

@@ -17,6 +17,10 @@ Security hardening. Check these changes before upgrading.
 - `handshake_timeout` now covers the whole TLS negotiation. The new
   `headers_timeout` option (30 seconds) bounds a request head. A peer can no
   longer hold a connection by sending one byte at a time.
+- One client address can hold at most three quarters of the connections and
+  handlers. Before, two connections trickling 100 uploads each could occupy
+  every handler. Behind a proxy, pass `nil` for the new
+  `max_client_connections` and `max_client_handlers` options.
 - `idle_timeout` ignores PING and other control frames. Clients that relied
   on PING to keep an unused connection open receive a GOAWAY.
 - A connection that provokes too many stream resets ends with
@@ -25,8 +29,9 @@ Security hardening. Check these changes before upgrading.
   userinfo receive a `PROTOCOL_ERROR`.
 - `server.stats` adds `header_timeouts` and `fault_limits`.
 
-Slow request bodies and slow readers still count as progress. Set
-application deadlines, and limit connections per client at a proxy.
+Slow request bodies and slow readers still count as progress, and several
+addresses together can still fill the listener. Set application deadlines
+and lower the per-client limits for public services.
 
 ## Changes in 0.1.0-alpha.3
 

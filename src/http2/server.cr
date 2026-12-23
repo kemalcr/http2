@@ -2,6 +2,8 @@ module Kemal::HTTP2
   class Server < HTTP::Server
     getter max_connections : Int32?
     getter max_handlers : Int32?
+    getter max_client_connections : Int32?
+    getter max_client_handlers : Int32?
     getter max_streams : Int32
     getter idle_timeout : Time::Span
     getter stream_timeout : Time::Span
@@ -27,12 +29,13 @@ module Kemal::HTTP2
                    @idle_timeout = 60.seconds, @stream_timeout = 120.seconds,
                    @handshake_timeout = 10.seconds, @max_connections = 256,
                    @max_handlers = 128, @fallback_timeout = 60.seconds,
-                   @headers_timeout = 30.seconds, &)
-      if (limit = @max_connections) && limit <= 0
-        raise ArgumentError.new("max_connections must be positive")
-      end
-      if (limit = @max_handlers) && limit <= 0
-        raise ArgumentError.new("max_handlers must be positive")
+                   @headers_timeout = 30.seconds,
+                   @max_client_connections = Server.client_share(max_connections),
+                   @max_client_handlers = Server.client_share(max_handlers, max_streams), &)
+      {max_connections: @max_connections, max_handlers: @max_handlers,
+       max_client_connections: @max_client_connections,
+       max_client_handlers: @max_client_handlers}.each do |name, limit|
+        raise ArgumentError.new("#{name} must be positive") if limit && limit <= 0
       end
       raise ArgumentError.new("max_streams must be positive") unless @max_streams > 0
       {@idle_timeout, @stream_timeout, @handshake_timeout, @fallback_timeout, @headers_timeout}.each do |duration|
@@ -79,26 +82,35 @@ module Kemal::HTTP2
     end
 
     # Caller holds @guard. HTTP/1.1 upgrades keep the slot until teardown.
-    private def admit_handler? : Bool
+    private def admit_handler?(client) : Bool
       limit = @max_handlers
       return false if @stopping || (limit && @handlers >= limit)
+      if client
+        share = @max_client_handlers
+        return false if share && client.handlers >= share
+        client.handlers += 1
+      end
       @handlers += 1
       true
     end
 
     # :nodoc:
-    def reserve_handler : Bool
-      @guard.synchronize { admit_handler? }
+    def reserve_handler(client : Client? = nil) : Bool
+      @guard.synchronize { admit_handler?(client) }
     end
 
     # :nodoc:
-    def release_handler(*, completed = true) : Nil
-      @guard.synchronize { finish_handler(completed) }
+    def release_handler(client : Client? = nil, *, completed = true) : Nil
+      @guard.synchronize { finish_handler(client, completed) }
     end
 
     # Caller holds @guard. A failed spawn only rolls back the reservation.
-    private def finish_handler(completed = true)
+    private def finish_handler(client, completed = true)
       @handlers -= 1
+      if client
+        client.handlers -= 1
+        forget_client(client)
+      end
       @completed_requests += 1 if completed
     end
 

@@ -128,6 +128,91 @@ describe Kemal::HTTP2::Server do
     expect_raises(ArgumentError) { Kemal::HTTP2::Server.new(ListenerHandler.new, fallback_timeout: 0.seconds) }
   end
 
+  it "leaves room for other addresses unless told otherwise" do
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new)
+    server.max_client_connections.should eq(192)
+    server.max_client_handlers.should eq(100)
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new, max_connections: 1, max_handlers: 40, max_streams: 10)
+    server.max_client_connections.should eq(1)
+    server.max_client_handlers.should eq(30)
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new, max_connections: nil, max_handlers: nil)
+    server.max_client_connections.should be_nil
+    server.max_client_handlers.should be_nil
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new, max_client_connections: nil, max_client_handlers: 5)
+    server.max_client_connections.should be_nil
+    server.max_client_handlers.should eq(5)
+    expect_raises(ArgumentError) { Kemal::HTTP2::Server.new(ListenerHandler.new, max_client_connections: 0) }
+    expect_raises(ArgumentError) { Kemal::HTTP2::Server.new(ListenerHandler.new, max_client_handlers: 0) }
+  end
+
+  it "identifies clients by IPv4 address or IPv6 network" do
+    {
+      "192.0.2.1"            => "192.0.2.1",
+      "::ffff:192.0.2.1"     => "192.0.2.1",
+      "2001:db8:1:2:3:4:5:6" => "2001:db8:1:2::/64",
+      "2001:db8:1:2:ffff::9" => "2001:db8:1:2::/64",
+      "2001:db8:1:3::1"      => "2001:db8:1:3::/64",
+      "::1"                  => "0:0:0:0::/64",
+    }.each { |address, key| Kemal::HTTP2::Server.client_key(address).should eq(key) }
+  end
+
+  it "limits connections per address and frees them on close" do
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new, max_connections: 4, max_client_connections: 1)
+    address = server.bind_tcp("127.0.0.1", 0)
+    with_running_listener(server) do
+      2.times do |round|
+        TCPSocket.open(address.address, address.port) do |held|
+          wait_for_listener { server.active_connections == 1 }
+          TCPSocket.open(address.address, address.port) do |extra|
+            extra.read_timeout = 2.seconds
+            extra.read_byte.should be_nil
+          end
+          server.stats.rejected_connections.should eq(round + 1)
+          held << "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+          held.flush
+          HTTP::Client::Response.from_io(held).body.should eq("ok")
+        end
+        wait_for_listener { server.active_connections.zero? }
+        server.@clients.should be_empty
+      end
+    end
+  end
+
+  it "limits handlers per address across connections" do
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new, max_handlers: 4, max_client_handlers: 1)
+    address = server.bind_tcp("127.0.0.1", 0)
+    with_running_listener(server) do
+      TCPSocket.open(address.address, address.port) do |upgraded|
+        start_upgrade(upgraded)
+        TCPSocket.open(address.address, address.port) do |extra|
+          extra.read_timeout = 2.seconds
+          extra << "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+          extra.flush
+          HTTP::Client::Response.from_io(extra).status_code.should eq(503)
+        end
+        # Another address still gets a slot.
+        other = Kemal::HTTP2::Server::Client.new("192.0.2.1")
+        server.reserve_handler(other).should be_true
+        server.release_handler(other)
+        server.stats.rejected_http1_requests.should eq(1)
+      end
+      wait_for_listener { server.active_connections.zero? }
+      server.active_handlers.should eq(0)
+      server.@clients.should be_empty
+    end
+  end
+
+  it "keeps counting a handler after its connection closes" do
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new, max_client_handlers: 1)
+    client = server.@clients["192.0.2.1"] = Kemal::HTTP2::Server::Client.new("192.0.2.1")
+    server.reserve_handler(client).should be_true
+    server.reserve_handler(client).should be_false
+    server.@clients.should_not be_empty
+    server.release_handler(client)
+    server.@clients.should be_empty
+    server.active_handlers.should eq(0)
+  end
+
   it "checks byte limits before advertising settings or parsing requests" do
     server = Kemal::HTTP2::Server.new(ListenerHandler.new)
     server.max_headers_size = 1024

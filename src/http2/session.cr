@@ -23,7 +23,7 @@ module Kemal::HTTP2
     @transport : Transport
     @fatal : Exception?
 
-    def initialize(@server : Server, @socket : OpenSSL::SSL::Socket::Server)
+    def initialize(@server : Server, @socket : OpenSSL::SSL::Socket::Server, @client : Server::Client? = nil)
       @transport = Transport.new(@socket)
     end
 
