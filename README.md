@@ -170,11 +170,11 @@ arrives through a proxy or load balancer, it shares one address. Pass
 `nil` for both options there and limit clients at the proxy.
 Requests over the limit are refused like those over the listener limits.
 
-Each HTTP/2 connection can make the server reset up to 1,000 streams for
-protocol errors, plus 33 per second. Beyond that, the session ends with
-`ENHANCE_YOUR_CALM`. This matches the limit libnghttp2 1.57 and later
-apply by default to resets sent by the client. Refused streams, timeouts
-and application errors don't count.
+Each HTTP/2 connection can make the server reset up to 1,000 started
+requests for protocol errors, plus 33 per second. Beyond that, the session
+ends with `ENHANCE_YOUR_CALM`. This matches the limit libnghttp2 1.57 and
+later apply by default to resets sent by the client. Requests rejected
+before they reach a handler, timeouts and application errors don't count.
 
 Timeouts must be positive. The session checks inactivity once per second.
 The listener checks the total time for TLS negotiation and HTTP/1.1 request

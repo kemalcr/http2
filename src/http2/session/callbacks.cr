@@ -78,7 +78,7 @@ module Kemal::HTTP2
       stream.receive_header(Bytes.new(name, n.to_i), Bytes.new(value, v.to_i), @server.max_headers_size) do |code|
         reset(id, code)
         # An oversized header list closes with CANCEL, like a timeout.
-        record_fault
+        record_fault if stream.dispatched?
       end
     rescue ex
       callback_failure(ex)

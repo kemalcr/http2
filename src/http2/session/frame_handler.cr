@@ -87,8 +87,8 @@ module Kemal::HTTP2
       if stream = @streams.delete(id)
         @server.record_stream_close(code)
         stream.done(code)
+        record_fault if stream.dispatched? && fault?(code)
       end
-      record_fault if fault?(code)
       @activity = Kemal::HTTP2.now
     end
   end

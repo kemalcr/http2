@@ -16,6 +16,8 @@ module Kemal::HTTP2
     property authority : String?
     @field_bytes = 0_i64
     getter dispatch_state = DispatchState::Pending
+    # Stays set when a started stream is rejected later.
+    getter? dispatched = false
     property input : Input?
     property received_end = false
     property deferred = false
@@ -36,6 +38,7 @@ module Kemal::HTTP2
       raise IO::Error.new("Stream is no longer pending") unless @dispatch_state.pending?
       @input = Input.new(@id, @events) if receive_body && !@received_end
       @dispatch_state = DispatchState::Started
+      @dispatched = true
     end
 
     # END_STREAM may arrive with the initial headers, data or trailers.

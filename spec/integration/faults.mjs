@@ -13,6 +13,8 @@ function frame(type, flags, id, payload = Buffer.alloc(0)) {
 
 // GET / over https with a literal authority.
 const request = Buffer.concat([Buffer.from([0x82, 0x87, 0x84, 0x41, 9]), Buffer.from("localhost")]);
+// The same request with userinfo in the authority is never dispatched.
+const rejected = Buffer.concat([Buffer.from([0x82, 0x87, 0x84, 0x41, 11]), Buffer.from("a@localhost")]);
 const overflow = Buffer.from([0x7f, 0xff, 0xff, 0xff]);
 const selfDependency = id => {
   const payload = Buffer.alloc(5);
@@ -22,7 +24,7 @@ const selfDependency = id => {
 
 // Make the server reset every stream without sending RST_STREAM. Return the
 // number of resets it sent before ending the connection.
-async function provoke({ port, tls }, fault, limit) {
+async function provoke({ port, tls }, fault, limit, head = request) {
   const socket = connect({ ...tls, host: "127.0.0.1", port, ALPNProtocols: ["h2"] });
   let resets = 0;
   let goaway;
@@ -49,7 +51,7 @@ async function provoke({ port, tls }, fault, limit) {
     while (!closed && goaway === undefined && resets < limit) {
       const target = resets + 8;
       const batch = [];
-      for (let i = 0; i < 8; i++, id += 2) batch.push(frame(1, 5, id, request), fault(id));
+      for (let i = 0; i < 8; i++, id += 2) batch.push(frame(1, 5, id, head), fault(id));
       socket.write(Buffer.concat(batch));
       while (!closed && goaway === undefined && resets < target) {
         await new Promise(resolve => { wake = resolve; });
@@ -70,6 +72,8 @@ export default async function faults(client) {
     assert.equal(goaway, 11); // ENHANCE_YOUR_CALM
     assert.ok(resets >= 1000 && resets < 2000, "Reset " + resets + " streams");
   }
+  // Requests rejected before dispatch must not end a shared connection.
+  assert.deepEqual(await provoke(client, () => Buffer.alloc(0), 2400, rejected), { resets: 2400, goaway: undefined });
   assert.equal((await client.h2("/")).data, "HTTP/2.0");
   console.log("Provoked stream resets are limited per connection");
 }

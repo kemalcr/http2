@@ -2,7 +2,9 @@ module Kemal::HTTP2
   # libnghttp2 limits how many streams a peer may reset. A peer can also
   # provoke the server into resetting them, which frees stream slots just as
   # quickly while the handlers keep running (CVE-2025-8671). Give these
-  # resets the same budget, whichever layer detects the fault.
+  # resets the same budget, whichever layer detects the fault. A request
+  # rejected before dispatch leaves no work behind. Counting it would let one
+  # user of a shared proxy connection end the streams of all others.
   class Session
     private FAULT_BURST = 1000.0
     private FAULT_RATE  =   33.0 # Restored per second
