@@ -283,6 +283,10 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   `Content-Digest`, `Repr-Digest`, `Digest` and `Content-MD5` fields.
   It also clears `Content-Location`, `Content-Disposition` and
   `Accept-Ranges`. Set metadata for the replacement after the discard succeeds.
+- When middleware wraps `env.response.output` with a forwarding IO such as
+  `IO::MultiWriter`, closing the HTTP/2 response also finishes the underlying
+  output. Discarding a draft resets the adapter's buffers and HEAD count.
+  Middleware owns any copies or buffered bytes it keeps in its own IO.
 - The adapter trims leading and trailing spaces and horizontal tabs from
   each outgoing field value. It preserves internal whitespace and repeated
   fields. See [RFC 9113 §8.2.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2.1).

@@ -39,6 +39,10 @@ module Kemal::HTTP2
           @io = @original
         end
 
+        def encoded? : Bool
+          !@coding.nil?
+        end
+
         # Closing the old writer would publish the discarded bytes. Drop
         # its state and reset the buffer (or HEAD count) it already wrote.
         def discard : Bool

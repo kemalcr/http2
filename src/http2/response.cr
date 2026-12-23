@@ -22,6 +22,13 @@ module Kemal::HTTP2
     def reset : Nil
       raise IO::Error.new("Headers already sent") if headers_sent?
       super
+      @managed_output = nil
+    end
+
+    def close : Nil
+      super
+      inner = managed_output
+      inner.close unless inner.closed?
     end
 
     # An explicit flush can precede the first DATA. Keep internal IO
@@ -35,10 +42,18 @@ module Kemal::HTTP2
     # length must come from the replacement, including for HEAD requests.
     def discard_unsent_body : Bool
       return false unless super
+      inner = managed_output
+      unless inner.same?(output)
+        case inner
+        when Body, Kemal::HeadRequestHandler::NullIO
+          inner.reset
+        end
+      end
       {% unless flag?(:without_zlib) %}
-        if (wrapper = output).is_a?(CompressHandler::EncodedOutput)
-          return false unless wrapper.discard
-          headers.delete("Content-Encoding")
+        if inner.is_a?(CompressHandler::EncodedOutput)
+          remove_coding = inner.same?(output) || inner.encoded?
+          return false unless inner.discard
+          headers.delete("Content-Encoding") if remove_coding
         end
       {% end %}
       headers.delete("ETag")
@@ -72,7 +87,7 @@ module Kemal::HTTP2
     # :nodoc:
     def write_headers
       {% unless flag?(:without_zlib) %}
-        if (wrapper = output).is_a?(CompressHandler::EncodedOutput)
+        if (wrapper = managed_output).is_a?(CompressHandler::EncodedOutput)
           wrapper.prepare_headers
         end
       {% end %}
