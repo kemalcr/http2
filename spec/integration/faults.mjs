@@ -13,8 +13,10 @@ function frame(type, flags, id, payload = Buffer.alloc(0)) {
 
 // GET / over https with a literal authority.
 const request = Buffer.concat([Buffer.from([0x82, 0x87, 0x84, 0x41, 9]), Buffer.from("localhost")]);
-// The same request with userinfo in the authority is never dispatched.
-const rejected = Buffer.concat([Buffer.from([0x82, 0x87, 0x84, 0x41, 11]), Buffer.from("a@localhost")]);
+// The adapter rejects this scheme itself. libnghttp2 1.68 would end the whole
+// connection for a field that it considers malformed.
+const rejected = Buffer.concat([Buffer.from([0x82, 0x46, 3]), Buffer.from("ftp"),
+  Buffer.from([0x84, 0x41, 9]), Buffer.from("localhost")]);
 const overflow = Buffer.from([0x7f, 0xff, 0xff, 0xff]);
 const selfDependency = id => {
   const payload = Buffer.alloc(5);

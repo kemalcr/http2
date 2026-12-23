@@ -338,7 +338,8 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   spelling and the request scheme's default port. Different targets cause
   a stream-local `PROTOCOL_ERROR`. Kemal sees the original `:authority`
   as `Host`. Schemes other than `http` and `https` and authorities that
-  contain userinfo fail the same way.
+  contain userinfo fail the same way. libnghttp2 1.68 ends the connection
+  itself for userinfo and other malformed fields.
   See [RFC 9113 §8.3.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3.1).
 - For requests with an open body and `Expect: 100-continue`, the session
   sends an interim 100 response after admission and request validation,
