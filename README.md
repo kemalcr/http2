@@ -371,6 +371,11 @@ the adapter loaded and HTTP/2 disabled. Load `spec` before `http2`
 in test suites using Kemal 1.15.0's `before_all` or `after_all` hooks.
 Set `KEMAL_SPEC_WORKERS=4` on Crystal 1.21+ to exercise multiple workers.
 
+On minimal Ubuntu images, install `media-types` if `/etc/mime.types` is
+missing before running `script/check-kemal`. Crystal's built-in mappings
+add `charset=utf-8` to HTML and plain text. Two Kemal 1.15.0 static file
+specs expect the exact media types from the system file.
+
 Set `H2SPEC` to an absolute path to
 [h2spec v2.6.0](https://github.com/summerwind/h2spec/releases/tag/v2.6.0)
 to run the full strict suite over TLS. This starts a temporary loopback
