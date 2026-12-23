@@ -10,6 +10,53 @@ private def request_stream(scheme, authority, host)
 end
 
 describe Kemal::HTTP2::Request do
+  it "keeps omitted lengths absent for bodyless requests" do
+    %w(GET POST PUT PATCH).each do |method|
+      stream = request_stream("https", "example.org", nil)
+      stream.method = method
+      stream.path = "/"
+      stream.finish_input
+      stream.start_dispatch(receive_body: true)
+      request = Kemal::HTTP2::Request.from_stream(stream)
+      request.body.should be_nil
+      request.content_length.should be_nil
+      request.headers.has_key?("Content-Length").should be_false
+    end
+  end
+
+  it "provides a fresh empty body for a declared zero length" do
+    stream = request_stream("https", "example.org", nil)
+    stream.method = "POST"
+    stream.path = "/"
+    stream.finish_input
+    stream.start_dispatch(receive_body: true)
+    stream.headers["Content-Length"] = "00"
+    2.times do
+      request = Kemal::HTTP2::Request.from_stream(stream)
+      request.headers["Content-Length"].should eq("00")
+      body = request.body.not_nil!
+      body.read_byte.should be_nil
+      body.close
+    end
+    stream.input.should be_nil
+  end
+
+  it "keeps a streaming body and combines only cookie crumbs" do
+    stream = request_stream("https", "Example.org:443", "example.org")
+    stream.method = "POST"
+    stream.path = "/echo?name=one&name=two"
+    stream.headers["Cookie"] = ["a=1", "b=two"]
+    stream.headers["X-Tag"] = ["one", "two"]
+    stream.start_dispatch(receive_body: true)
+    request = Kemal::HTTP2::Request.from_stream(stream)
+    request.body.should be(stream.input)
+    request.headers["Host"].should eq("Example.org:443")
+    request.headers.get("Cookie").should eq(["a=1; b=two"])
+    request.cookies["b"].value.should eq("two")
+    request.headers.get("X-Tag").should eq(["one", "two"])
+    request.query_params.fetch_all("name").should eq(["one", "two"])
+  end
+
   it "compares supplied authorities using the request scheme and normalized host" do
     request = Kemal::HTTP2::Request
     request.authority_matches?(request_stream("https", "example.org", nil)).should be_true

@@ -2,6 +2,7 @@ get "/failed-download" do |env|
   File.tempfile("kemal-download", ".txt") do |file|
     file << "partial download"
     file.flush
+    env.response.headers["Content-Location"] = "/reports/old.txt"
     send_file(env, file.path, filename: "report.txt")
     raise "failed before sending the file"
   ensure
@@ -25,4 +26,16 @@ get "/dynamic" do |env|
   env.response.headers["Vary"] = "Origin"
   env.response.flush if env.params.query["flush"]?
   "Hello World!" * 500
+end
+
+get "/late-fields" do |env|
+  response = env.response
+  response.headers["ETag"] = %("initial")
+  response.print "buffered"
+  # Middleware can still replace fields while the body is buffered.
+  response.headers["ETag"] = %( W/"final"\t)
+  response.headers["Vary"] = env.params.query["vary"]? || "Origin"
+  response.headers.delete("Content-Encoding")
+  response.flush if env.params.query["flush"]?
+  ""
 end

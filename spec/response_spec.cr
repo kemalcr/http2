@@ -2,6 +2,54 @@ require "spec"
 require "../src/http2"
 
 describe Kemal::HTTP2::Response do
+  it "cannot reset a committed or closed response for another final status" do
+    events = Channel(Kemal::HTTP2::Event).new(4)
+    response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
+    response.status_code = 201
+    response.flush
+    expect_raises(IO::Error) { response.reset }
+    response.headers_sent?.should be_true
+    response.status_code.should eq(201)
+    response.close
+    expect_raises(IO::Error) { response.reset }
+    response.closed?.should be_true
+    events.close
+    events.receive.as(Kemal::HTTP2::Headers).fields.should eq([{":status", "201"}])
+    events.receive.as(Kemal::HTTP2::Output).final.should be_true
+    events.receive?.should be_nil
+  end
+
+  it "does not reopen a completed header-only response" do
+    events = Channel(Kemal::HTTP2::Event).new(2)
+    response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), true)
+    response.status_code = 204
+    response.close
+    expect_raises(IO::Error) { response.reset }
+    response.closed?.should be_true
+    response.status_code.should eq(204)
+    events.close
+    events.receive.as(Kemal::HTTP2::Headers).final.should be_true
+    events.receive?.should be_nil
+  end
+
+  it "can reset a draft after a hint without publishing its cookies or body" do
+    events = Channel(Kemal::HTTP2::Event).new(4)
+    response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
+    response.status_code = 202
+    response.cookies["draft"] = HTTP::Cookie.new("draft", "old")
+    response.headers["X-Draft"] = "old"
+    response.print "draft"
+    response.early_hints(HTTP::Headers{"Link" => "</one.css>"}).should be_true
+    response.reset
+    response.close
+    events.close
+    events.receive.as(Kemal::HTTP2::Headers).interim.should be_true
+    final = events.receive.as(Kemal::HTTP2::Headers)
+    final.fields.should eq([{":status", "200"}, {"content-length", "0"}])
+    final.final.should be_true
+    events.receive?.should be_nil
+  end
+
   it "replaces an invalid Content-Length before committing the headers" do
     ["", "-1", "+3", "3x", "9223372036854775808", ["3", "4"], "3, 4", "3,"].each do |value|
       events = Channel(Kemal::HTTP2::Event).new(2)

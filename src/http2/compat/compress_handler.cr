@@ -30,6 +30,9 @@ module Kemal::HTTP2
       # representation. HEAD uses the same writer over Kemal's byte counter.
       class EncodedOutput < IO
         @decided = false
+        @vary : String?
+        @coding : String?
+        @encoded_etag : String?
         @io : IO
 
         def initialize(@original : IO, @context : HTTP::Server::Context)
@@ -47,7 +50,22 @@ module Kemal::HTTP2
           end
           @io = original
           @decided = false
+          @vary = @coding = @encoded_etag = nil
           true
+        end
+
+        # A middleware can replace headers after the first write. Once
+        # encoded, the buffered bytes still require the selected coding.
+        def prepare_headers
+          headers = @context.response.headers
+          if @vary && headers["Vary"]? != @vary
+            Kemal::Utils.append_vary(headers, "Accept-Encoding")
+          end
+          return unless coding = @coding
+          headers["Content-Encoding"] = coding unless headers["Content-Encoding"]? == coding
+          return unless tag = headers["ETag"]?
+          return if tag == @encoded_etag
+          headers["ETag"] = @encoded_etag = Kemal::Utils.etag_with_coding(tag.strip(" \t"), coding)
         end
 
         def read(slice : Bytes) : NoReturn
@@ -85,6 +103,7 @@ module Kemal::HTTP2
 
           # Vary also applies to identity responses and cache validation.
           Kemal::Utils.append_vary(headers, "Accept-Encoding")
+          @vary = headers["Vary"]
           # A 206 already describes byte offsets in the selected representation.
           return unless writing && !response.status_code.in?(206, 304)
           # send_file sets a range policy and known size for stored bytes.
@@ -98,7 +117,8 @@ module Kemal::HTTP2
           return if DIGEST_FIELDS.any? { |name| headers.has_key?(name) }
 
           headers.delete("Content-Length")
-          Kemal::Utils.set_content_coding(headers, coding)
+          @coding = coding
+          prepare_headers
           @io = case coding
                 when "gzip"
                   # A strong ETag must describe the same bytes across requests.

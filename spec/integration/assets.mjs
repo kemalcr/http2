@@ -6,6 +6,7 @@ export default async function assets({ session, h2, withoutZlib }) {
   const asset = "0123456789abcdef".repeat(8192);
   const range = await h2("/asset", "GET", undefined, undefined, { range: "bytes=101-70104" });
   assert.equal(range.status, 206);
+  assert.equal(range.headers["accept-ranges"], "bytes");
   assert.equal(range.headers["content-range"], "bytes 101-70104/131072");
   assert.equal(range.data, asset.slice(101, 70105));
   for (const coding of ["gzip", "deflate"]) {
@@ -27,15 +28,20 @@ export default async function assets({ session, h2, withoutZlib }) {
     assert.equal(part.data, "1234");
   }
   const errorPage = await h2("/error");
-  for (const fields of [{}, { range: "bytes=1-4" }, { range: "bytes=150000-" }]) {
-    const failed = await h2("/failed-download", "GET", undefined, undefined, fields);
+  for (const [method, fields] of [
+    ["GET", {}], ["GET", { range: "bytes=1-4" }], ["GET", { range: "bytes=150000-" }], ["HEAD", {}],
+  ]) {
+    const failed = await h2("/failed-download", method, undefined, undefined, fields);
     assert.equal(failed.status, 500);
-    assert.equal(failed.headers["content-disposition"], undefined);
-    assert.equal(failed.headers["content-range"], undefined);
-    assert.equal(failed.data, errorPage.data);
+    for (const field of ["content-disposition", "content-range", "accept-ranges", "content-location"]) {
+      assert.equal(failed.headers[field], undefined, field);
+    }
+    assert.equal(failed.data, method === "HEAD" ? "" : errorPage.data);
+    assert.equal(failed.headers["content-length"], String(Buffer.byteLength(errorPage.data)));
   }
   const unsatisfied = await h2("/asset", "GET", undefined, undefined, { range: "bytes=150000-" });
   assert.equal(unsatisfied.status, 416);
+  assert.equal(unsatisfied.headers["accept-ranges"], "bytes");
   assert.equal(unsatisfied.headers["content-range"], "bytes */131072");
   assert.equal(unsatisfied.data, "");
   const metadata = await h2("/asset", "HEAD");
@@ -55,6 +61,26 @@ export default async function assets({ session, h2, withoutZlib }) {
     assert.equal(gunzipSync(bytes).toString(), asset);
   }
   if (process.env.SPEC_GZIP && !withoutZlib) {
+    for (const [accept, coding, decode] of [
+      ["gzip", "gzip", gunzipSync], ["deflate", "deflate", inflateSync], ["identity", undefined, b => b],
+    ]) {
+      for (const [query, vary] of [["", "Origin, Accept-Encoding"], ["?flush=1&vary=*", "*"]]) {
+        const path = "/late-fields" + query;
+        const stream = session.request({ ":path": path, "accept-encoding": accept });
+        const [fields] = await once(stream, "response");
+        const chunks = [];
+        for await (const chunk of stream) chunks.push(chunk);
+        const body = Buffer.concat(chunks);
+        assert.equal(decode(body).toString(), "buffered");
+        const head = await h2(path, "HEAD", undefined, undefined, { "accept-encoding": accept });
+        for (const headers of [fields, head.headers]) {
+          assert.equal(headers["content-encoding"], coding);
+          assert.equal(headers.vary, vary);
+          assert.equal(headers.etag, coding ? `W/"final-${coding}"` : 'W/"final"');
+        }
+        assert.equal(head.headers["content-length"], String(body.length));
+      }
+    }
     const text = "Hello World!".repeat(500);
     for (const [accept, coding] of [
       ["gzip;q=0, identity;q=1", undefined],
@@ -73,6 +99,7 @@ export default async function assets({ session, h2, withoutZlib }) {
         // MTIME must be independent of the request's wall clock.
         assert.equal(body.readUInt32LE(4), 0);
       }
+      if (coding === "deflate") assert.equal(headers.etag, '"page-v1-deflate"');
       const decode = coding === "gzip" ? gunzipSync : inflateSync;
       assert.equal((coding ? decode(body) : body).toString(), text);
       const head = await h2("/dynamic", "HEAD", undefined, undefined, { "accept-encoding": accept });

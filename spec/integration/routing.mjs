@@ -1,8 +1,26 @@
 import assert from "node:assert/strict";
 
-export default async function routing({ h1, h2, port }) {
+export default async function routing({ h1, h2, port, session }) {
+  const empty = await h1("/body-state", "POST", "");
+  assert.equal(empty.data, "0 eof");
+  for (const [fields, expected] of [
+    [{ "content-length": "0" }, empty.data],
+    [{}, "unknown absent"],
+  ]) {
+    const request = session.request({ ":path": "/body-state", ":method": "POST", ...fields }, { endStream: true });
+    let data = "";
+    for await (const chunk of request) data += chunk;
+    assert.equal(data, expected);
+  }
+  const body = await h2("/body-state", "POST", "A", undefined, { "content-length": "1" });
+  assert.equal(body.data, "1 65");
   for (const [request, version] of [[h1, "HTTP/1.1"], [h2, "HTTP/2.0"]]) {
     assert.equal((await request("/")).data, version);
+    const addresses = await request("/addresses");
+    const [remote, local] = addresses.data.split(" ");
+    assert.equal(local, `127.0.0.1:${port}`);
+    assert.match(remote, /^127\.0\.0\.1:\d+$/);
+    if (request === h2) assert.equal(remote, `127.0.0.1:${session.socket.localPort}`);
     const hello = await request("/hello/kemal?q=ok");
     assert.equal(hello.data, `kemal ok 127.0.0.1:${port}`);
     assert.deepEqual(hello.headers["set-cookie"], ["one=1", "two=2"]);

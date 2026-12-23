@@ -17,6 +17,13 @@ module Kemal::HTTP2
       install_body
     end
 
+    # HTTP/1.1 reuses a response for the next request. This response
+    # stays bound to one stream, which can have only one final status.
+    def reset : Nil
+      raise IO::Error.new("Headers already sent") if headers_sent?
+      super
+    end
+
     # An explicit flush can precede the first DATA. Keep internal IO
     # buffer flushes (e.g. changing sync mode) from committing headers.
     def flush : Nil
@@ -38,7 +45,9 @@ module Kemal::HTTP2
       headers.delete("Last-Modified")
       DIGEST_FIELDS.each { |name| headers.delete(name) }
       headers.delete("Content-Length")
-      # A failed download must not turn the error page into an attachment.
+      # A replacement page has its own location and range policy.
+      headers.delete("Content-Location")
+      headers.delete("Accept-Ranges")
       headers.delete("Content-Disposition")
       headers.delete("Content-Range") unless status_code == 416
       # Drop the old coding unless an installed output wrapper can still
@@ -62,6 +71,11 @@ module Kemal::HTTP2
 
     # :nodoc:
     def write_headers
+      {% unless flag?(:without_zlib) %}
+        if (wrapper = output).is_a?(CompressHandler::EncodedOutput)
+          wrapper.prepare_headers
+        end
+      {% end %}
       # The stdlib infers a length from the output buffer on close. A 205
       # discards that buffer. HEAD and 304 may describe a representation.
       headers.delete("Content-Length") if status.no_content? || status.reset_content?
