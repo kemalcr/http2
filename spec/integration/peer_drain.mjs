@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
-import { connect } from "node:http2";
+import { connect } from "node:tls";
 
-export default async function peerDrain({ session, origin, tls, h1 }) {
+export default async function peerDrain({ session, port, tls, h1 }) {
   // Keep two accepted uploads open until the client starts draining.
   const uploads = [0, 1].map(index => {
     const stream = session.request({ ":method": "POST", ":path": "/peer-drain" });
@@ -37,18 +37,24 @@ export default async function peerDrain({ session, origin, tls, h1 }) {
   await closed;
   assert.equal((await h1("/")).data, "HTTP/1.1");
 
-  const idle = connect(origin, tls);
+  // With no open streams Node can stop reading after sending GOAWAY.
+  // Read the server's reply and EOF directly on the TLS socket.
+  const idle = connect({ ...tls, host: "127.0.0.1", port, ALPNProtocols: ["h2"] });
   try {
-    await once(idle, "remoteSettings");
-    // With no active streams Node may close without reporting the
-    // reciprocal GOAWAY. Any reported last stream ID must be zero.
-    idle.once("goaway", (reason, id) => {
-      assert.equal(reason, 0);
-      assert.equal(id, 0);
-    });
-    const done = once(idle, "close");
-    idle.goaway();
-    await done;
+    await once(idle, "secureConnect");
+    assert.equal(idle.alpnProtocol, "h2");
+    const settings = Buffer.alloc(9);
+    settings[3] = 4; // Empty SETTINGS frame
+    const goaway = Buffer.alloc(17);
+    goaway[2] = 8; // Eight bytes for last stream ID and error code, both zero.
+    goaway[3] = 7;
+    idle.write(Buffer.concat([Buffer.from("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n"), settings, goaway]));
+
+    const chunks = [];
+    for await (const chunk of idle) chunks.push(chunk);
+    // The listener sends its own SETTINGS first. With no streams its
+    // final frame must match the client's zero-ID, NO_ERROR GOAWAY.
+    assert.deepEqual(Buffer.concat(chunks).subarray(-goaway.length), goaway);
   } finally {
     idle.destroy();
   }
