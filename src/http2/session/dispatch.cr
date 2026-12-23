@@ -42,10 +42,9 @@ module Kemal::HTTP2
       @handlers.add(1)
       @last_id = stream.id
       stream.start_dispatch(receive_body: true)
-      if expects_continue && stream.input
-        respond(Headers.new(stream.id, [{":status", "100"}], final: false, interim: true))
+      @server.dispatch_stream(stream, @socket.remote_address, @socket.local_address, expects_continue: expects_continue) do
+        finish_handler
       end
-      @server.dispatch_stream(stream, @socket.remote_address, @socket.local_address) { finish_handler }
     rescue ex
       # Dispatch failed before the application fiber could take ownership.
       finish_handler(completed: false)

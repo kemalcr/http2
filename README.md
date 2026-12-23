@@ -276,7 +276,8 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   a stream-local `PROTOCOL_ERROR`. Kemal sees the original `:authority`
   as `Host`. See [RFC 9113 §8.3.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.3.1).
 - For requests with an open body and `Expect: 100-continue`, the session
-  sends an interim 100 response before the handler reads the upload.
+  sends an interim 100 response after admission and request validation,
+  before the handler reads the upload.
   Repeated `100-continue` expectations yield a single 100 response.
   Unsupported expectations receive a final 417 response.
 - Final HTTP/2 responses include a `Date` field even when the response
