@@ -180,7 +180,8 @@ Budget for concurrent requests. With 128 active handlers, buffering
 Code reading `env.request.body` directly must enforce its own total limit.
 When the initial HTTP/2 headers end the stream, an explicit
 `Content-Length: 0` gives the handler an empty body at EOF. With no
-length field, the body is `nil`.
+length field, the body is `nil` and the field stays absent, including
+on POST and PUT requests.
 Read large bodies incrementally. The receive buffer allocates on the
 first nonempty DATA chunk. It starts at 4 KiB for small uploads and grows
 with unread bytes up to the 65,535-byte stream window. The adapter releases

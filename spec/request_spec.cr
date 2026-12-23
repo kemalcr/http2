@@ -10,16 +10,30 @@ private def request_stream(scheme, authority, host)
 end
 
 describe Kemal::HTTP2::Request do
-  it "provides a fresh empty body only for a declared zero length" do
+  it "keeps omitted lengths absent for bodyless requests" do
+    %w(GET POST PUT PATCH).each do |method|
+      stream = request_stream("https", "example.org", nil)
+      stream.method = method
+      stream.path = "/"
+      stream.finish_input
+      stream.start_dispatch(receive_body: true)
+      request = Kemal::HTTP2::Request.from_stream(stream)
+      request.body.should be_nil
+      request.content_length.should be_nil
+      request.headers.has_key?("Content-Length").should be_false
+    end
+  end
+
+  it "provides a fresh empty body for a declared zero length" do
     stream = request_stream("https", "example.org", nil)
     stream.method = "POST"
     stream.path = "/"
     stream.finish_input
     stream.start_dispatch(receive_body: true)
-    Kemal::HTTP2::Request.from_stream(stream).body.should be_nil
     stream.headers["Content-Length"] = "00"
     2.times do
       request = Kemal::HTTP2::Request.from_stream(stream)
+      request.headers["Content-Length"].should eq("00")
       body = request.body.not_nil!
       body.read_byte.should be_nil
       body.close

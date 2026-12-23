@@ -45,7 +45,13 @@ module Kemal::HTTP2
       if !body && headers["Content-Length"]?.try(&.to_i64?) == 0
         body = IO::Memory.new("")
       end
-      new(stream.method, stream.path, headers, body)
+      request = new(stream.method, stream.path, headers, body)
+      {% if compare_versions(Crystal::VERSION, "1.22.0") < 0 %}
+        # Older HTTP::Request constructors add Content-Length to POST
+        # and PUT when the body is nil. Keep the received fields intact.
+        request.headers.delete("Content-Length") if !body && !headers.has_key?("Content-Length")
+      {% end %}
+      request
     end
   end
 end
