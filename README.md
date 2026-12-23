@@ -470,6 +470,8 @@ reports counts and approximate p50, p95 and p99 in milliseconds since
 the previous sample. The final `total` covers the entire run after warmup.
 Separate histograms measure connection setup through TLS and the time
 from opening a GET or upload stream through reading the full response.
+The reporter checks interval counts against the totals and validates
+the order of the latency percentiles in each histogram.
 The GET includes the simulated delay (2 ms by default). Uploads echo
 131,073 bytes. The client waits for responses before sending more work,
 so request rate can drop when latency rises.
