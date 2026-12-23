@@ -670,6 +670,36 @@ To compare a single collection with the preceding idle snapshot in the
 `FORCE_GC=0 FINAL_GC=1 SETTLE_SECONDS=60`. This option records a
 `collected` sample and leaves page return to the runtime and allocator.
 
+### Smaller HTTP/2 buffers
+
+The [mixed workload](../README.md#local-benchmarks) compared `7e1aef6`
+with `ef32d1c` on macOS and Ubuntu arm64. Both used Crystal 1.22.3
+release builds with four workers, six rounds, `TRACK_SESSIONS=1`,
+explicit GC at each snapshot and three seconds of idle time. Each run
+closed 18,042 streams and returned to the initial descriptor count after
+each round, excluding worker semaphores on macOS.
+
+| Measurement (KiB) | macOS before | macOS after | Ubuntu before | Ubuntu after |
+| --- | ---: | ---: | ---: | ---: |
+| Mean allocation per round | 175,689 | 67,538 | 177,354 | 68,616 |
+| Median heap estimate at 1,000 sessions | 140,920 | 44,540 | 141,126 | 43,550 |
+| Median RSS at 1,000 sessions | 382,168 | 230,440 | 318,900 | 208,818 |
+| Highest sampled RSS | 412,400 | 289,856 | 341,192 | 226,044 |
+
+The medians cover all six rounds. Each full-load sample held 1,000
+event streams, 1,000 partial uploads and one paused file transfer. The
+short writes on the held streams benefit from the smaller initial output
+buffer. Responses that outgrow it can incur an extra allocation and copy.
+The sampled RSS depends on the host and GC timing. These runs do not
+establish a memory ceiling.
+
+In a second Ubuntu comparison, each build ran eight rounds with
+`FORCE_GC=0 FINAL_GC=1`, session tracking off and eight seconds of idle
+time. Mean allocation per round fell from 177,483 to 68,356 KiB. The
+highest sampled RSS fell from 408,652 to 302,508 KiB. After the final
+collection the updated server still held 274,024 KiB of RSS with an
+estimated 18,552 KiB of heap in use.
+
 ### Repeated stream cancellation
 
 Four persistent connections on the same diagnostic build handled 16,000
