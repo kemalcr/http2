@@ -63,7 +63,7 @@ module Kemal::HTTP2
       else
         serve_fallback(io, raw, client)
       end
-    rescue ex : IO::Error | OpenSSL::SSL::Error
+    rescue ex : IO::Error | OpenSSL::SSL::Error | HTTP::Server::ClientError
       Kemal::Log.debug(exception: ex) { "Connection ended" }
     ensure
       close_connection(io, raw, session, client)

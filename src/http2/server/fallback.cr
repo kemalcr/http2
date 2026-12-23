@@ -30,7 +30,16 @@ module Kemal::HTTP2
         @handshakes.delete(raw) if raw
         @fallback[Fiber.current] = Fallback.new(io, raw || io, client)
       end
-      process_fallback(io)
+      begin
+        process_fallback(io)
+      rescue ex : ArgumentError
+        # The stdlib parser raises on an invalid method or Content-Length.
+        # An error after an upgrade belongs to the application instead.
+        raise ex if @guard.synchronize { @fallback[Fiber.current].busy }
+        Kemal::Log.debug(exception: ex) { "Invalid HTTP/1.1 request" }
+        HTTP::Server::Response.new(io).respond_with_status(400)
+        io.flush
+      end
     end
 
     private def handle_fallback(context : HTTP::Server::Context) : Nil

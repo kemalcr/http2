@@ -27,6 +27,9 @@ Security hardening. Check these changes before upgrading.
   `ENHANCE_YOUR_CALM` ([CVE-2025-8671](https://www.cve.org/CVERecord?id=CVE-2025-8671)).
 - Request schemes other than `http` and `https` and authorities with
   userinfo receive a `PROTOCOL_ERROR`.
+- HTTP/1.1 requests with an invalid method or `Content-Length` receive a
+  400. Before, the parser error ended the connection without a response and
+  printed a backtrace for each request.
 - `server.stats` adds `header_timeouts` and `fault_limits`.
 
 Slow request bodies and slow readers still count as progress, and several

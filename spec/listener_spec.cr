@@ -300,6 +300,30 @@ describe Kemal::HTTP2::Server do
     server.stats.completed_requests.should eq(1)
   end
 
+  it "answers malformed HTTP/1.1 requests instead of raising on the connection fiber" do
+    with_listener(tls: false) do |server, address|
+      heads = ["-1", "x", "1\r\nContent-Length: 2"].map { |length| "POST / HTTP/1.1\r\nContent-Length: #{length}\r\n" }
+      # Older parsers pass any method to the application.
+      {% if compare_versions(Crystal::VERSION, "1.22.0") >= 0 %}
+        heads << "G@T / HTTP/1.1\r\n"
+      {% end %}
+      heads.each do |head|
+        TCPSocket.open(address.address, address.port) do |socket|
+          socket.read_timeout = 2.seconds
+          # A pipelined request must not run after the malformed one.
+          socket << "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n" << head << "Host: localhost\r\n\r\n" \
+                                                                           "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+          socket.flush
+          HTTP::Client::Response.from_io(socket).body.should eq("ok")
+          HTTP::Client::Response.from_io(socket).status_code.should eq(400)
+          socket.read_byte.should be_nil
+        end
+        wait_for_listener { server.active_connections.zero? }
+      end
+      server.stats.completed_requests.should eq(heads.size)
+    end
+  end
+
   it "reuses HTTP/1.1 connections and wakes an idle reader on shutdown" do
     with_listener(tls: false) do |server, address|
       before = server.stats
