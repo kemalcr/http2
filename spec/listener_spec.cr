@@ -11,6 +11,11 @@ private class ListenerHandler
     when "/copy"
       context.response.print context.request.body.not_nil!.gets_to_end
       return
+    when "/prefix"
+      context.response.write_byte(context.request.body.not_nil!.read_byte.not_nil!)
+      # Middleware can replace the request body after inspecting a prefix.
+      context.request.body = ""
+      return
     when "/pause"
       context.response.content_length = 6
       context.response.print "abc"
@@ -227,6 +232,31 @@ describe Kemal::HTTP2::Server do
         socket.read_byte.should be_nil
         wait_for_listener { server.active_connections.zero? }
         before.completed_requests.should eq(0)
+        server.stats.completed_requests.should eq(2)
+      end
+    end
+  end
+
+  it "announces HTTP/1.1 closure when a handler leaves part of the original body unread" do
+    ["Content-Length: 3\r\n\r\nabc", "Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n"].each do |body|
+      with_listener(tls: false, max_handlers: 1) do |server, address|
+        TCPSocket.open(address.address, address.port) do |socket|
+          socket.read_timeout = 2.seconds
+          socket << "POST /copy HTTP/1.1\r\nHost: localhost\r\n" << body
+          socket.flush
+          full = HTTP::Client::Response.from_io(socket)
+          full.body.should eq("abc")
+          full.headers["Connection"].should eq("keep-alive")
+
+          socket << "POST /prefix HTTP/1.1\r\nHost: localhost\r\n" << body
+          socket.flush
+          partial = HTTP::Client::Response.from_io(socket)
+          partial.body.should eq("a")
+          partial.headers["Connection"].should eq("close")
+          socket.read_byte.should be_nil
+        end
+        wait_for_listener { server.active_connections.zero? }
+        server.active_handlers.should eq(0)
         server.stats.completed_requests.should eq(2)
       end
     end

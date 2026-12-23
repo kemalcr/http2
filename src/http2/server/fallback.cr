@@ -43,8 +43,14 @@ module Kemal::HTTP2
         current
       end
       begin
+        original_body = context.request.body
         @handler.call(context)
         return if context.response.upgrade_handler
+        # RequestProcessor closes the connection if the original body still
+        # has bytes to read. Keep clients from pooling it after an early reply.
+        if !context.response.headers_sent? && unread_body?(original_body)
+          context.response.headers["Connection"] = "close"
+        end
         # Keep the socket busy through the final buffered write.
         context.response.close
         client.io.flush
@@ -57,6 +63,14 @@ module Kemal::HTTP2
             finish_handler
           end
         end
+      end
+    end
+
+    private def unread_body?(body) : Bool
+      case body
+      when HTTP::FixedLengthContent then body.read_remaining > 0
+      when HTTP::ChunkedContent     then !body.closed?
+      else                               false
       end
     end
   end

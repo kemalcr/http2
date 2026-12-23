@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 export default async function routing({ h1, h2, port, session }) {
   const empty = await h1("/body-state", "POST", "");
   assert.equal(empty.data, "0 eof");
+  const partial = await h1("/body-state", "POST", "AB");
+  assert.equal(partial.data, "2 65");
+  assert.equal(partial.headers.connection, "close");
+  assert.equal((await h1("/echo", "POST", "next")).data, "next");
   for (const [fields, expected] of [
     [{ "content-length": "0" }, empty.data],
     [{}, "unknown absent"],
