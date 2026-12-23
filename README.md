@@ -504,8 +504,8 @@ WORKERS=4 ROUNDS=3 RELEASE=1 \
 For a longer memory profile, save the JSON lines and compare samples at
 the same connection count. `SETTLE_SECONDS` adds a quiet period after the
 last drain. The client samples RSS and descriptors every ten seconds
-without sending requests, then takes a final snapshot. Set `FORCE_GC=0`
-to skip explicit collection at every snapshot, including the last one.
+without sending requests, then takes a `settled` snapshot. Set `FORCE_GC=0`
+to skip explicit collection throughout the workload and quiet period.
 This leaves automatic GC enabled. In this mode the heap estimate can
 include unreachable objects awaiting collection. Check `forcedGC` in
 the summary before comparing runs.
@@ -515,7 +515,8 @@ To measure the effect of collection in the same process, set
 after the last drain or, with `SETTLE_SECONDS`, after the `settled` sample.
 Only the extra sample requests a collection. It stays out of the round
 medians and allocation rate. Compare `heapUsedKiB` and `rssKiB` separately.
-The allocator may keep freed pages resident for reuse.
+The allocator may keep freed pages resident for reuse. See the
+[Linux measurements](docs/local-validation.md#memory-after-drain).
 
 ```sh
 mkdir -p .crystal

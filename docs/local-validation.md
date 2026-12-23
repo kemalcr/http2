@@ -632,6 +632,54 @@ above the early samples after those references cleared. In the 80-round
 run, median RSS at drains 36–40 was 447,412 KiB. These results do
 not establish a memory ceiling or exclude slow growth.
 
+### Memory after drain
+
+Two processes using the same instrumented release build at `0030846` ran
+80 rounds each on Ubuntu arm64 with glibc 2.43. Both used four workers
+and 60 seconds of idle time. The first run used automatic GC during the
+workload. The second requested GC at each snapshot. In each process,
+80,000 successful libnghttp2 session creations matched 80,000 deletions.
+All 240,560 streams closed, and each drain returned to ten descriptors
+including the listening socket, with no active sessions or handlers.
+
+| Measurement (KiB) | Automatic GC | GC at each snapshot |
+| --- | ---: | ---: |
+| Median RSS at the first five drains | 329,880 | 322,824 |
+| Median RSS at the last five drains | 544,644 | 428,176 |
+| Median heap estimate at the first five drains | 101,800 | 21,832 |
+| Median heap estimate at the last five drains | 84,512 | 20,944 |
+| RSS after 60 s idle | 493,492 | 377,228 |
+
+In the automatic run the stack pool shrank from 4,006 stacks at the last
+drain to one after idle. Three explicit collections then brought estimated
+heap use to 21,608 KiB while RSS stayed at 493,492 KiB. Calling glibc's
+`malloc_trim(0)` reduced RSS to 286,072 KiB. Boehm's
+`GC_gcollect_and_unmap` brought it to 82,956 KiB. These calls were confined
+to the diagnostic build. Much of the resident memory was reclaimable,
+but the process still held it after a minute without traffic.
+
+In addition to tracking the first 1,000 sessions, the diagnostic sampled
+every tenth session at full load in each round using weak references.
+The first group cleared by drain four in the automatic run and drain two
+with explicit GC. At the end, 32 and 13 of the respective 8,000 samples
+remained, all from rounds 79 and 80. The samples cannot rule out slower
+growth or retention in other objects.
+
+To compare a single collection with the preceding idle snapshot in the
+[standard benchmark](../README.md#local-benchmarks), use
+`FORCE_GC=0 FINAL_GC=1 SETTLE_SECONDS=60`. This option records a
+`collected` sample and leaves page return to the runtime and allocator.
+
+### Repeated stream cancellation
+
+Four persistent connections on the same diagnostic build handled 16,000
+partial upload cancellations, 16,000 interrupted file downloads and 800
+successful GETs. Each batch of 16 cancellations paused for 140 ms.
+All 32,800 streams closed. The 20 checkpoints showed four sessions,
+no active handlers and 14 descriptors. Median RSS was 19,988 KiB for
+the first five checkpoints and 20,280 KiB for the last five. After the
+connections closed, the descriptor count returned to ten.
+
 ### Downstream Kemal app
 
 A separate shard loaded the public entry point with a path dependency.
