@@ -6,7 +6,8 @@ get "/resume" do
 end
 
 sse "/events" do |stream, env|
-  stream.send("first")
+  stream.comment("ready")
+  stream.send("first\nπ")
   # The second event requires another request on this very connection.
   select
   when resume.receive

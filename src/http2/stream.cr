@@ -22,13 +22,14 @@ module Kemal::HTTP2
     property pending : Output?
     property progress = Kemal::HTTP2.now
     @sent = Channel(Nil).new(1)
+    @reset_queued = false
 
     def initialize(@id, @events : Channel(Event))
     end
 
     # :nodoc:
     def closed? : Bool
-      @sent.closed? || @events.closed?
+      @reset_queued || @sent.closed? || @events.closed?
     end
 
     def start_dispatch(*, receive_body : Bool = false) : Nil
@@ -98,7 +99,11 @@ module Kemal::HTTP2
     end
 
     def reset(code : UInt32 = LibKemalH2::INTERNAL_ERROR)
-      enqueue(Reset.new(@id, code)) unless @sent.closed?
+      # The writer can report a failed close before the same error
+      # reaches the outer dispatch rescue. Queue the first reset only.
+      return if closed?
+      enqueue(Reset.new(@id, code))
+      @reset_queued = true
     rescue Channel::ClosedError
     end
 
@@ -151,7 +156,7 @@ module Kemal::HTTP2
     end
 
     private def check_open
-      raise IO::Error.new("HTTP/2 stream closed") if @sent.closed?
+      raise IO::Error.new("HTTP/2 stream closed") if @reset_queued || @sent.closed?
     end
   end
 end

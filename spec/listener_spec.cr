@@ -4,8 +4,25 @@ require "../src/http2"
 private class ListenerHandler
   include HTTP::Handler
 
+  getter release = Channel(Nil).new(1)
+
   def call(context : HTTP::Server::Context)
-    if context.request.path == "/upgrade"
+    case context.request.path
+    when "/copy"
+      context.response.print context.request.body.not_nil!.gets_to_end
+      return
+    when "/pause"
+      context.response.content_length = 6
+      context.response.print "abc"
+      context.response.flush
+      select
+      when release.receive
+        context.response.print "def"
+      when timeout(3.seconds)
+        raise "Timed out waiting for shutdown"
+      end
+      return
+    when "/upgrade"
       context.response.status_code = 101
       context.response.headers["Connection"] = "Upgrade"
       context.response.headers["Upgrade"] = "test"
@@ -230,6 +247,37 @@ describe Kemal::HTTP2::Server do
       wait_for_listener { server.active_connections.zero? }
       server.active_handlers.should eq(0)
       server.stats.completed_requests.should eq(2)
+      server.stats.rejected_http1_requests.should eq(0)
+    end
+  end
+
+  it "drains the active HTTP/1.1 response without admitting the rest of a pipeline" do
+    handler = ListenerHandler.new
+    server = Kemal::HTTP2::Server.new(handler, max_handlers: 1)
+    address = server.bind_tcp("127.0.0.1", 0)
+    with_running_listener(server) do
+      TCPSocket.open(address.address, address.port) do |socket|
+        socket.read_timeout = 2.seconds
+        socket << "POST /copy HTTP/1.1\r\nHost: localhost\r\nContent-Length: 3\r\n\r\none" \
+                  "POST /copy HTTP/1.1\r\nHost: localhost\r\nTransfer-Encoding: chunked\r\n\r\n" \
+                  "1\r\nt\r\n2\r\nwo\r\n0\r\n\r\n" \
+                  "GET /pause HTTP/1.1\r\nHost: localhost\r\n\r\n" \
+                  "GET / HTTP/1.1\r\nHost: localhost\r\n\r\n"
+        socket.flush
+        HTTP::Client::Response.from_io(socket).body.should eq("one")
+        HTTP::Client::Response.from_io(socket).body.should eq("two")
+        wait_for_listener do
+          stats = server.stats
+          stats.active_handlers == 1 && stats.completed_requests == 2
+        end
+        server.close
+        handler.release.send(nil)
+        HTTP::Client::Response.from_io(socket).body.should eq("abcdef")
+        socket.read_byte.should be_nil
+      end
+      wait_for_listener { server.active_connections.zero? }
+      server.active_handlers.should eq(0)
+      server.stats.completed_requests.should eq(3)
       server.stats.rejected_http1_requests.should eq(0)
     end
   end

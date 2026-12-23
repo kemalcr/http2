@@ -22,6 +22,17 @@ get "/flush-empty" do |env|
   ""
 end
 
+get "/replace-large/:mode" do |env|
+  response = env.response
+  response.headers["X-Draft"] = "old"
+  response.print "draft"
+  response.reset
+  mode = env.params.url["mode"]
+  response.print(mode == "large" ? "π" * 16_384 : "π")
+  response.flush if mode == "flush"
+  "tail"
+end
+
 get "/fixed" do |env|
   env.response.content_length = 6
   env.response.print "abc"
@@ -61,6 +72,41 @@ get "/partial" do |env|
   env.response.print "abc"
   env.response.flush
   raise "expected partial response"
+end
+
+get "/partial-close/:mode" do |env|
+  response = env.response
+  mode = env.params.url["mode"]
+  response.content_length = 6
+  response.print "abc"
+  response.flush
+  case mode
+  when "short" then response.print "d"
+  when "long"  then response.print "defg"
+  when "exact" then response.print "def"
+  end
+  response.close
+  ""
+end
+
+# A file can shrink between reading its size and copying the last chunk.
+get "/short-file" do |env|
+  File.tempfile("kemal-short") do |file|
+    file << "x" * 32_768
+    file.flush
+    env.response.content_length = file.size
+    file.truncate(16_384)
+    file.rewind
+    IO.copy(file, env.response)
+    env.response.flush
+  ensure
+    file.delete
+  end
+  ""
+end
+
+after_get "/short-file" do |env|
+  env.response.close
 end
 
 get "/buffered-error" do |env|

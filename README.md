@@ -259,6 +259,7 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
 - On HTTP/2, an explicit `env.response.flush` can send headers and cookies
   before the first body bytes. Set the status and headers before flushing.
   `env.response.reset` clears an unsent draft, including after Early Hints.
+  On HEAD it restarts the byte count for the replacement body.
   It raises `IO::Error` once the final headers have been sent.
   HEAD, 204, 205 and 304 responses finish with headers alone.
   After flushing a header-only response, the handler can still read an
@@ -275,7 +276,9 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   uses a zero timestamp to keep the bytes stable across requests.
   If middleware edits the headers after the first write, the adapter
   restores the selected coding and updates `Vary` and the final `ETag`
-  before sending the buffered response.
+  before sending the buffered response. Dynamic compression drops a
+  reintroduced source length. Buffered output and HEAD use the encoded
+  byte count, and streaming output omits the length.
   A flush before the first body byte selects identity for both GET and
   HEAD. HTTP/1.1 keeps Crystal's compression middleware.
 - On HTTP/2, `discard_unsent_body` clears the buffered body, any pending
@@ -285,7 +288,8 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   `Accept-Ranges`. Set metadata for the replacement after the discard succeeds.
 - When middleware wraps `env.response.output` with a forwarding IO such as
   `IO::MultiWriter`, closing the HTTP/2 response also finishes the underlying
-  output. Discarding a draft resets the adapter's buffers and HEAD count.
+  output. Discarding a draft resets the adapter's buffers and HEAD count
+  and removes the old content coding when the IO forwards bytes directly.
   Middleware owns any copies or buffered bytes it keeps in its own IO.
 - The adapter trims leading and trailing spaces and horizontal tabs from
   each outgoing field value. It preserves internal whitespace and repeated
@@ -313,8 +317,9 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   and any alternate SNI contexts against
   [RFC 9113 §9.2](https://www.rfc-editor.org/rfc/rfc9113.html#section-9.2).
   The adapter leaves the application's cipher list unchanged. The
-  adapter depends on Crystal's socket BIO, request processor and response
-  internals. Recheck both protocols when changing the compiler or TLS stack.
+  adapter depends on Crystal's socket BIO, request processor, `IO::MultiWriter`
+  and response internals. Recheck both protocols when changing the compiler
+  or TLS stack.
 - HTTP/2 support excludes h2c, CONNECT tunnels, WebSockets over HTTP/2,
   server push and application access to trailers. Use one writer per
   response. Keep protocol upgrades on HTTP/1.1.

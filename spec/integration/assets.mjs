@@ -3,6 +3,28 @@ import { once } from "node:events";
 import { gunzipSync, inflateSync } from "node:zlib";
 
 export default async function assets({ session, h2, withoutZlib }) {
+  for (const mode of ["close", "flush", "stream"]) {
+    const tail = mode === "stream" ? Array.from({ length: 20000 }, (_, i) => i).join(",") : "";
+    for (const coding of ["identity", "gzip", "deflate"]) {
+      const path = "/encoded-length/" + mode;
+      const fields = { "accept-encoding": coding };
+      const stream = session.request({ ":path": path, ...fields });
+      const [headers] = await once(stream, "response");
+      assert.equal(headers[":status"], 200, mode + " " + coding);
+      const chunks = [];
+      for await (const chunk of stream) chunks.push(chunk);
+      const bytes = Buffer.concat(chunks);
+      const compressed = process.env.SPEC_GZIP && !withoutZlib && coding !== "identity";
+      const decode = coding === "gzip" ? gunzipSync : inflateSync;
+      assert.equal((compressed ? decode(bytes) : bytes).toString(), "π".repeat(100) + tail);
+      assert.equal(headers["content-length"], mode !== "close" && compressed ? undefined : String(bytes.length));
+      const head = await h2(path, "HEAD", undefined, undefined, fields);
+      assert.equal(head.status, 200);
+      assert.equal(head.headers["content-length"], String(bytes.length));
+      assert.equal(head.headers["content-encoding"], compressed ? coding : undefined);
+      assert.equal(head.data, "");
+    }
+  }
   const asset = "0123456789abcdef".repeat(8192);
   const range = await h2("/asset", "GET", undefined, undefined, { range: "bytes=101-70104" });
   assert.equal(range.status, 206);

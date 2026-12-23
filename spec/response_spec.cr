@@ -2,6 +2,25 @@ require "spec"
 require "../src/http2"
 
 describe Kemal::HTTP2::Response do
+  it "keeps counting HEAD output across a reset and a flush" do
+    events = Channel(Kemal::HTTP2::Event).new(4)
+    response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), true)
+    response.output = Kemal::HeadRequestHandler::NullIO.new(response)
+    response.print "draft"
+    response.reset
+    response.print "first"
+    response.flush
+    response.headers_sent?.should be_false
+    response.discard_unsent_body.should be_true
+    response.print "final" * 8192
+    response.close
+    events.close
+    headers = events.receive.as(Kemal::HTTP2::Headers)
+    headers.fields.should eq([{":status", "200"}, {"content-length", "40960"}])
+    headers.final.should be_true
+    events.receive?.should be_nil
+  end
+
   it "cannot reset a committed or closed response for another final status" do
     events = Channel(Kemal::HTTP2::Event).new(4)
     response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
@@ -112,6 +131,9 @@ describe Kemal::HTTP2::Response do
     response.discard_unsent_body.should be_true
     response.headers["Content-Length"]?.should be_nil
     response.headers["Content-Encoding"].should eq("gzip")
+    response.output = IO::MultiWriter.new(response.output, IO::Memory.new)
+    response.discard_unsent_body.should be_true
+    response.headers["Content-Encoding"].should eq("gzip")
   end
 
   it "keeps the committed length when buffered output can no longer be discarded" do
@@ -129,13 +151,20 @@ describe Kemal::HTTP2::Response do
   end
 
   it "checks for missing bytes even if middleware deletes the committed length" do
-    events = Channel(Kemal::HTTP2::Event).new(2)
+    events = Channel(Kemal::HTTP2::Event).new(4)
     stream = Kemal::HTTP2::Stream.new(1, events)
     response = Kemal::HTTP2::Response.new(stream, false)
     response.content_length = 6
     response.flush
     response.headers.delete("Content-Length")
     expect_raises(IO::Error, "Incomplete response") { response.close }
+    stream.closed?.should be_true
+    stream.reset
+    response.close
+    events.close
+    events.receive.as(Kemal::HTTP2::Headers).final.should be_false
+    events.receive.should eq(Kemal::HTTP2::Reset.new(1))
+    events.receive?.should be_nil
   end
 
   it "queues hints only before the final HTTP/2 headers" do

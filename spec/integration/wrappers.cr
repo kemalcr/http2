@@ -17,6 +17,17 @@ end
 use ObserveOutput.new("/wrapped/outer"), 0
 use ObserveOutput.new("/wrapped/inner")
 
+{% unless flag?(:without_zlib) %}
+  get "/application-encoder" do |env|
+    response = env.response
+    writer = Compress::Gzip::Writer.new(response.output, sync_close: true)
+    response.output = IO::MultiWriter.new(writer, IO::Memory.new, sync_close: true)
+    response.headers["Content-Encoding"] = "gzip"
+    raise "could not discard draft" unless response.discard_unsent_body
+    "final"
+  end
+{% end %}
+
 get "/wrapped/:mode" do |env|
   response = env.response
   mode = env.params.url["mode"]
@@ -28,7 +39,8 @@ get "/wrapped/:mode" do |env|
   elsif mode == "reset"
     response.print "draft"
     response.reset
-  elsif mode.in?("forward", "discard", "outer", "inner")
+  elsif mode.in?("forward", "discard", "outer", "inner", "inner-encoded")
+    response.headers["Content-Encoding"] = "br" if mode == "inner-encoded"
     response.print "draft"
     raise "could not discard draft" unless response.discard_unsent_body
   end
