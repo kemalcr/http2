@@ -30,6 +30,9 @@ Security hardening. Check these changes before upgrading.
 - HTTP/1.1 requests with an invalid method or `Content-Length` receive a
   400. Before, the parser error ended the connection without a response and
   printed a backtrace for each request.
+- A response header block too large for libnghttp2 (64 KiB) becomes a 500.
+  Before, the stream hung until `stream_timeout`. Oversized Early Hints are
+  skipped.
 - `server.stats` adds `header_timeouts` and `fault_limits`.
 
 Slow request bodies and slow readers still count as progress, and several
