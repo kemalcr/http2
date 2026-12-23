@@ -39,16 +39,23 @@ module Kemal::HTTP2
           @io = @original
         end
 
-        # Closing the old writer would publish the discarded bytes. Drop
-        # its state and reset the buffer (or HEAD count) it already wrote.
+        def encoded? : Bool
+          !@coding.nil?
+        end
+
+        def wraps?(output : IO) : Bool
+          @original.same?(output)
+        end
+
+        # Closing the old writer would publish the discarded bytes. The
+        # response resets its own buffer and HEAD count, even behind a tee.
         def discard : Bool
-          case original = @original
-          when HTTP::Server::Response::Output, Kemal::HeadRequestHandler::NullIO
-            original.reset
-          else
+          unless @original.is_a?(HTTP::Server::Response::Output) ||
+                 @original.is_a?(Kemal::HeadRequestHandler::NullIO) ||
+                 @original.is_a?(IO::MultiWriter)
             return false
           end
-          @io = original
+          @io = @original
           @decided = false
           @vary = @coding = @encoded_etag = nil
           true

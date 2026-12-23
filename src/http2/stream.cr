@@ -26,6 +26,11 @@ module Kemal::HTTP2
     def initialize(@id, @events : Channel(Event))
     end
 
+    # :nodoc:
+    def closed? : Bool
+      @sent.closed? || @events.closed?
+    end
+
     def start_dispatch(*, receive_body : Bool = false) : Nil
       raise IO::Error.new("Stream is no longer pending") unless @dispatch_state.pending?
       @input = Input.new(@id, @events) if receive_body && !@received_end

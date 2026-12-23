@@ -22,6 +22,22 @@ module Kemal::HTTP2
     def reset : Nil
       raise IO::Error.new("Headers already sent") if headers_sent?
       super
+      @head_output = nil
+      {% unless flag?(:without_zlib) %}
+        @encoded_output = nil
+      {% end %}
+    end
+
+    def close : Nil
+      super
+      # Finish compression before publishing the HEAD count or final DATA.
+      {% unless flag?(:without_zlib) %}
+        if encoder = @encoded_output
+          encoder.close unless encoder.same?(output) || encoder.closed?
+        end
+      {% end %}
+      @head_output.try &.close
+      body_output.close
     end
 
     # An explicit flush can precede the first DATA. Keep internal IO
@@ -36,11 +52,14 @@ module Kemal::HTTP2
     def discard_unsent_body : Bool
       return false unless super
       {% unless flag?(:without_zlib) %}
-        if (wrapper = output).is_a?(CompressHandler::EncodedOutput)
-          return false unless wrapper.discard
-          headers.delete("Content-Encoding")
+        if encoder = @encoded_output
+          remove_coding = encoder.same?(output) || encoder.encoded?
+          return false unless encoder.discard
+          headers.delete("Content-Encoding") if remove_coding
         end
       {% end %}
+      @head_output.try &.reset unless output.is_a?(Kemal::HeadRequestHandler::NullIO)
+      body_output.reset unless output.is_a?(Body)
       headers.delete("ETag")
       headers.delete("Last-Modified")
       DIGEST_FIELDS.each { |name| headers.delete(name) }
@@ -72,9 +91,7 @@ module Kemal::HTTP2
     # :nodoc:
     def write_headers
       {% unless flag?(:without_zlib) %}
-        if (wrapper = output).is_a?(CompressHandler::EncodedOutput)
-          wrapper.prepare_headers
-        end
+        @encoded_output.try &.prepare_headers
       {% end %}
       # The stdlib infers a length from the output buffer on close. A 205
       # discards that buffer. HEAD and 304 may describe a representation.

@@ -41,7 +41,7 @@ private def check_timeouts(context, cert)
   end
 end
 
-private def check_buffers(server, cert, protocol, buffered)
+private def with_transport(server, cert, protocol, buffered, &)
   client = OpenSSL::SSL::Context::Client.new
   client.ca_certificates = cert
   client.alpn_protocol = protocol if protocol
@@ -70,25 +70,52 @@ private def check_buffers(server, cert, protocol, buffered)
       Kemal::HTTP2::Transport.accept(socket, raw)
       begin
         socket.alpn_protocol.should eq(protocol)
-        if protocol == "h2"
-          Kemal::HTTP2::Transport.new(socket)
-          raw.tcp_nodelay?.should eq({{ flag?(:linux) }})
-          raw.read_buffering?.should be_false
-          socket.buffer_size.should eq(4096)
-        else
-          raw.tcp_nodelay?.should be_false
-          raw.read_buffering?.should eq(buffered)
-          socket.buffer_size.should eq(original)
-        end
-        socket.write_byte(42_u8)
-        socket.flush
+        yield socket, raw, original
       ensure
         socket.close
       end
       received = result.receive
       raise received if received.is_a?(Exception)
-      received.should eq(42_u8)
+      received
     end
+  end
+end
+
+private def check_buffers(server, cert, protocol, buffered)
+  first = with_transport(server, cert, protocol, buffered) do |socket, raw, original|
+    if protocol == "h2"
+      Kemal::HTTP2::Transport.new(socket)
+      raw.tcp_nodelay?.should eq({{ flag?(:linux) }})
+      raw.read_buffering?.should be_false
+      socket.buffer_size.should eq(4096)
+    else
+      raw.tcp_nodelay?.should be_false
+      raw.read_buffering?.should eq(buffered)
+      socket.buffer_size.should eq(original)
+    end
+    socket.write_byte(42_u8)
+    socket.flush
+  end
+  first.should eq(42_u8)
+end
+
+private def check_session_teardown(server, cert)
+  with_transport(server, cert, "h2", true) do |socket|
+    listener = Kemal::HTTP2::Server.new(HTTP::ErrorHandler.new)
+    session = Kemal::HTTP2::Session.new(listener, socket)
+    events = session.@events
+    stream = Kemal::HTTP2::Stream.new(1, events)
+    stream.start_dispatch(receive_body: true)
+    session.@streams[1] = stream
+    # A handler may queue output after the reader has signalled EOF.
+    events.send(Kemal::HTTP2::SocketEOF.new)
+    events.send(Kemal::HTTP2::Output.new(1, Bytes.new(32_768), true))
+    events.send(Kemal::HTTP2::Reset.new(1))
+    session.run
+    events.closed?.should be_true
+    expect_raises(Channel::ClosedError) { events.receive }
+    stream.input.not_nil!.closed?.should be_true
+    listener.stats.stream_closures[:disconnected].should eq(1)
   end
 end
 
@@ -105,6 +132,7 @@ describe Kemal::HTTP2::Transport do
         server.private_key = key.path
         Kemal::HTTP2::Transport.configure(server)
         check_timeouts(server, cert.path)
+        check_session_teardown(server, cert.path)
         check_buffers(server, cert.path, "h2", true)
         check_buffers(server, cert.path, "http/1.1", true)
         check_buffers(server, cert.path, nil, true)

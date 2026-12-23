@@ -283,6 +283,10 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   `Content-Digest`, `Repr-Digest`, `Digest` and `Content-MD5` fields.
   It also clears `Content-Location`, `Content-Disposition` and
   `Accept-Ranges`. Set metadata for the replacement after the discard succeeds.
+- When middleware wraps `env.response.output` with a forwarding IO such as
+  `IO::MultiWriter`, closing the HTTP/2 response also finishes the underlying
+  output. Discarding a draft resets the adapter's buffers and HEAD count.
+  Middleware owns any copies or buffered bytes it keeps in its own IO.
 - The adapter trims leading and trailing spaces and horizontal tabs from
   each outgoing field value. It preserves internal whitespace and repeated
   fields. See [RFC 9113 §8.2.1](https://www.rfc-editor.org/rfc/rfc9113.html#section-8.2.1).
@@ -298,6 +302,9 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   Unsupported expectations receive a final 417 response.
 - Final HTTP/2 responses include a `Date` field even when the response
   bypasses Kemal's middleware. An existing date is preserved.
+- An unhandled application I/O error before final headers returns a
+  generic 500 on an open HTTP/2 stream. After final headers, the adapter
+  resets the affected stream.
 - The dedicated context excludes SSLv3, TLS 1.0 and TLS 1.1 for both
   protocols. It disables compression and requests the OpenSSL
   no-renegotiation option where supported. Stricter version settings are
@@ -463,6 +470,8 @@ reports counts and approximate p50, p95 and p99 in milliseconds since
 the previous sample. The final `total` covers the entire run after warmup.
 Separate histograms measure connection setup through TLS and the time
 from opening a GET or upload stream through reading the full response.
+The reporter checks interval counts against the totals and validates
+the order of the latency percentiles in each histogram.
 The GET includes the simulated delay (2 ms by default). Uploads echo
 131,073 bytes. The client waits for responses before sending more work,
 so request rate can drop when latency rises.
@@ -506,7 +515,8 @@ log is cumulative allocation since startup. It can grow even if memory
 is reused. The drain summary reports the change in that counter from
 baseline through the last drain divided by the number of rounds as
 `meanAllocatedPerRoundKiB`. Each drain checks that all 3,007 streams per
-round closed.
+round closed. The reporter checks sample order and resource counts before
+printing a summary, including rounds outside the median windows.
 
 To check how long closed sessions remain reachable, run a separate
 profile with `TRACK_SESSIONS=1`. The fixture keeps weak references to

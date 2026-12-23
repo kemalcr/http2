@@ -2,6 +2,19 @@ require "spec"
 require "../src/http2"
 
 describe Kemal::HTTP2::Stream do
+  it "recognizes both stream cancellation and connection teardown" do
+    events = Channel(Kemal::HTTP2::Event).new(1)
+    stream = Kemal::HTTP2::Stream.new(1, events)
+    other = Kemal::HTTP2::Stream.new(3, events)
+    stream.finish_input
+    stream.closed?.should be_false
+    stream.done(LibKemalH2::CANCEL)
+    stream.closed?.should be_true
+    other.closed?.should be_false
+    events.close
+    other.closed?.should be_true
+  end
+
   it "only creates an input for a handler with an open request body" do
     events = Channel(Kemal::HTTP2::Event).new(1)
     complete = Kemal::HTTP2::Stream.new(1, events)
