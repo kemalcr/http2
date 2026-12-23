@@ -17,6 +17,13 @@ module Kemal::HTTP2
       install_body
     end
 
+    # HTTP/1.1 reuses a response for the next request. This response
+    # stays bound to one stream, which can have only one final status.
+    def reset : Nil
+      raise IO::Error.new("Headers already sent") if headers_sent?
+      super
+    end
+
     # An explicit flush can precede the first DATA. Keep internal IO
     # buffer flushes (e.g. changing sync mode) from committing headers.
     def flush : Nil
