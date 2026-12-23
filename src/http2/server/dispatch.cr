@@ -35,12 +35,17 @@ module Kemal::HTTP2
       end
       @handler.call(context_for(request, response, remote, local))
       response.close
-    rescue ex : IO::Error | HTTP::Server::ClientError
-      Kemal::Log.debug(exception: ex) { "HTTP/2 stream ended" }
-      stream.reset
     rescue ex
+      # Application I/O can fail before any response reaches the client.
+      # Only retry with a status while this stream can still send one.
+      can_respond = !stream.closed? && !response.try(&.headers_sent?)
+      if ex.is_a?(HTTP::Server::ClientError) || (ex.is_a?(IO::Error) && !can_respond)
+        Kemal::Log.debug(exception: ex) { "HTTP/2 stream ended" }
+        stream.reset
+        return
+      end
       Kemal::Log.error(exception: ex) { "Unhandled HTTP/2 stream exception" }
-      if response && !response.headers_sent?
+      if response && can_respond
         begin
           response.respond_with_status(500)
         rescue IO::Error | HTTP::Server::ClientError

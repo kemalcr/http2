@@ -302,6 +302,9 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   Unsupported expectations receive a final 417 response.
 - Final HTTP/2 responses include a `Date` field even when the response
   bypasses Kemal's middleware. An existing date is preserved.
+- An unhandled application I/O error before final headers returns a
+  generic 500 on an open HTTP/2 stream. After final headers, the adapter
+  resets the affected stream.
 - The dedicated context excludes SSLv3, TLS 1.0 and TLS 1.1 for both
   protocols. It disables compression and requests the OpenSSL
   no-renegotiation option where supported. Stricter version settings are
