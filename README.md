@@ -269,6 +269,9 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   with a digest field and fixed-length responses with `Accept-Ranges`.
   This lets `send_file` use the stored size for HEAD. Dynamic gzip output
   uses a zero timestamp to keep the bytes stable across requests.
+  If middleware edits the headers after the first write, the adapter
+  restores the selected coding and updates `Vary` and the final `ETag`
+  before sending the buffered response.
   A flush before the first body byte selects identity for both GET and
   HEAD. HTTP/1.1 keeps Crystal's compression middleware.
 - On HTTP/2, `discard_unsent_body` clears the buffered body, any pending

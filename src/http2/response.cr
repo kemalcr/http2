@@ -71,6 +71,11 @@ module Kemal::HTTP2
 
     # :nodoc:
     def write_headers
+      {% unless flag?(:without_zlib) %}
+        if (wrapper = output).is_a?(CompressHandler::EncodedOutput)
+          wrapper.prepare_headers
+        end
+      {% end %}
       # The stdlib infers a length from the output buffer on close. A 205
       # discards that buffer. HEAD and 304 may describe a representation.
       headers.delete("Content-Length") if status.no_content? || status.reset_content?
