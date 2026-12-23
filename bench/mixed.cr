@@ -58,11 +58,13 @@ force_gc = ENV["FORCE_GC"]? != "0"
 post "/collect" do |env|
   listener = Kemal.config.server.as(Kemal::HTTP2::Server)
   server = listener.stats
-  GC.collect if force_gc
+  # A final collection can follow a complete run with automatic GC.
+  collect = force_gc || env.request.query == "gc=1"
+  GC.collect if collect
   gc = GC.stats
   # Exclude this HTTP/1.1 control request.
   snapshot = {
-    forcedGC:      force_gc,
+    forcedGC:      collect,
     connections:   server.active_connections - 1,
     sessions:      server.active_sessions,
     handshakes:    server.pending_handshakes,

@@ -38,10 +38,30 @@ const quiet = report([...rows, idle, settled].map(row => ({ ...row, forcedGC: fa
 assert.equal(quiet.status, 0, quiet.stderr);
 assert.equal(JSON.parse(quiet.stdout.split("\n")[3]).meanAllocatedPerRoundKiB, 400);
 
+const automatic = rows.map(row => ({ ...row, forcedGC: false }));
+const collected = { ...settled, phase: "collected", forcedGC: true, elapsed: 17,
+  allocatedKiB: 1520, heapUsedKiB: 3, heapFreeKiB: 9 };
+for (const tail of [[], [idle, { ...settled, forcedGC: false }]]) {
+  const result = report([...automatic, ...tail, collected]);
+  assert.equal(result.status, 0, result.stderr);
+  const summaries = result.stdout.trim().split("\n").map(JSON.parse);
+  assert.equal(summaries[3].forcedGC, false);
+  assert.equal(summaries[3].meanAllocatedPerRoundKiB, 400);
+  assert.equal(summaries.at(-2).phase, tail.length ? "settled" : "drained");
+  assert.deepEqual(summaries.at(-1), collected);
+}
+
 function reject(input) {
   const result = report(input);
   assert.equal(result.status, 1, "Accepted an inconsistent profile");
   assert.equal(result.stdout, "", "Printed a partial summary");
+}
+
+reject([...automatic, idle, collected]);
+reject([...automatic, collected, collected]);
+for (const patch of [{ forcedGC: false }, { forcedGC: undefined }, { round: 2 },
+  { heapUsedKiB: -1 }, { sessions: 1 }, { descriptors: 11 }, { closedStreams: 9000 }]) {
+  reject([...automatic, { ...collected, ...patch }]);
 }
 
 // Baseline, then three rounds of 100, 500 and 1,000 sessions and a drain.

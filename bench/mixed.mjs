@@ -23,8 +23,8 @@ function report(phase, values) {
   console.log(JSON.stringify({ phase, round, elapsed, ...values }));
 }
 
-async function collect() {
-  const control = request(origin + "/collect", {
+async function collect(finalGC = false) {
+  const control = request(origin + (finalGC ? "/collect?gc=1" : "/collect"), {
     ...tls, agent: false, ALPNProtocols: ["http/1.1"], method: "POST"
   });
   control.end();
@@ -37,15 +37,16 @@ async function collect() {
 }
 
 async function snapshot(phase, count, handlers) {
+  const finalGC = phase === "collected";
   let stats;
   for (let retry = 0; retry < 30; retry++) {
-    stats = await collect();
+    stats = await collect(finalGC);
     if (stats.connections === count && stats.sessions === count && stats.handshakes === 0 &&
         stats.handlers === handlers && stats.admitted === handlers) break;
     await sleep(100);
   }
   assert.equal(stats.connections, count);
-  assert.equal(stats.forcedGC, process.env.FORCE_GC !== "0");
+  assert.equal(stats.forcedGC, finalGC || process.env.FORCE_GC !== "0");
   assert.equal(Object.hasOwn(stats, "firstBatchAlive"), process.env.TRACK_SESSIONS === "1",
     "Inconsistent session tracking");
   assert.equal(stats.sessions, count);
@@ -183,3 +184,4 @@ for (let remaining = settleSeconds; remaining > 0; remaining -= 10) {
   assert.equal(stats.descriptors - stats.semaphores, baseline);
 }
 if (settleSeconds > 0) assert.equal(await snapshot("settled", 0, 0), baseline);
+if (process.env.FINAL_GC === "1") assert.equal(await snapshot("collected", 0, 0), baseline);
