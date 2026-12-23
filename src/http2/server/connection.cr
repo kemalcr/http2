@@ -7,7 +7,8 @@ module Kemal::HTTP2
         limit = @max_connections
         if !@stopping && (!limit || @connections < limit)
           @connections += 1
-          @handshakes.add(raw) if raw
+          @handshakes[raw] = Kemal::HTTP2.now if raw
+          watch_deadlines
           true
         else
           @rejected_connections += 1

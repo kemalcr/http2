@@ -7,10 +7,11 @@ module Kemal::HTTP2
     getter stream_timeout : Time::Span
     getter handshake_timeout : Time::Span
     getter fallback_timeout : Time::Span?
+    getter headers_timeout : Time::Span
     @guard = Lock.new
     @connections = 0
     @handlers = 0
-    @handshakes = Set(IO).new
+    @handshakes = {} of IO => Instant
     @sessions = Set(Session).new
     @fallback = {} of Fiber => Fallback
     @stopping = false
@@ -25,7 +26,8 @@ module Kemal::HTTP2
     def initialize(@max_streams = 100,
                    @idle_timeout = 60.seconds, @stream_timeout = 120.seconds,
                    @handshake_timeout = 10.seconds, @max_connections = 256,
-                   @max_handlers = 128, @fallback_timeout = 60.seconds, &)
+                   @max_handlers = 128, @fallback_timeout = 60.seconds,
+                   @headers_timeout = 30.seconds, &)
       if (limit = @max_connections) && limit <= 0
         raise ArgumentError.new("max_connections must be positive")
       end
@@ -33,7 +35,7 @@ module Kemal::HTTP2
         raise ArgumentError.new("max_handlers must be positive")
       end
       raise ArgumentError.new("max_streams must be positive") unless @max_streams > 0
-      {@idle_timeout, @stream_timeout, @handshake_timeout, @fallback_timeout}.each do |duration|
+      {@idle_timeout, @stream_timeout, @handshake_timeout, @fallback_timeout, @headers_timeout}.each do |duration|
         raise ArgumentError.new("timeouts must be positive") if duration && duration <= Time::Span.zero
       end
       @handler = yield
@@ -103,7 +105,7 @@ module Kemal::HTTP2
     def close : Nil
       sessions, pending = @guard.synchronize do
         @stopping = true
-        {@sessions.to_a, @handshakes.to_a}
+        {@sessions.to_a, @handshakes.keys}
       end
       sessions.each(&.stop)
       pending.each { |raw| disconnect(raw) }

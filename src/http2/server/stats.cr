@@ -13,6 +13,7 @@ module Kemal::HTTP2
     handshake_failures : Int64,
     idle_timeouts : Int64,
     stream_timeouts : Int64,
+    header_timeouts : Int64,
     stream_closures : Hash(Symbol, Int64)
 
   class Server < HTTP::Server
@@ -23,6 +24,7 @@ module Kemal::HTTP2
     @handshake_failures = 0_i64
     @idle_timeouts = 0_i64
     @stream_timeouts = 0_i64
+    @header_timeouts = 0_i64
     @stream_closures = Hash(Symbol, Int64).new(0_i64)
 
     # Take a consistent snapshot using the same lock as admission and release.
@@ -31,7 +33,7 @@ module Kemal::HTTP2
         Stats.new(@connections, @handshakes.size, @sessions.size, @handlers,
           @completed_requests, @rejected_connections, @rejected_http1_requests,
           @refused_streams, @handshake_failures, @idle_timeouts, @stream_timeouts,
-          @stream_closures.dup)
+          @header_timeouts, @stream_closures.dup)
       end
     end
 

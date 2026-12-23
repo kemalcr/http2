@@ -10,7 +10,7 @@ matching tests together. Paths in the middle column are under `src/http2/`.
 
 | Area | Implementation | Focused checks |
 | --- | --- | --- |
-| Listener limits, statistics and shutdown | `server.cr`, `server/stats.cr` | `listener_spec.cr`, admission, shutdown |
+| Listener limits, deadlines, statistics and shutdown | `server.cr`, `server/deadlines.cr`, `server/stats.cr` | `listener_spec.cr`, `deadline_spec.cr`, admission, shutdown |
 | TLS and HTTP/1.1 | `server/connection.cr`, `server/fallback.cr`, `compat/` | `transport_spec.cr`, routing, timeouts |
 | Stream admission and Kemal routing | `session/dispatch.cr`, `server/dispatch.cr`, `request.cr` | `request_spec.cr`, admission, headers, forms |
 | Frame processing | `frame_input.cr`, `session/callbacks.cr`, `session/frame_handler.cr` | `frame_input_spec.cr`, headers, hints |

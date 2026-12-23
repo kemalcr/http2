@@ -7,6 +7,9 @@ module Kemal::HTTP2
       getter io : IO
       getter raw : IO
       property busy = false
+      property expired = false
+      # When the connection last started waiting for a complete request head.
+      property waiting_since : Instant = Kemal::HTTP2.now
 
       def initialize(@io, @raw)
       end
@@ -60,6 +63,7 @@ module Kemal::HTTP2
         unless context.response.upgrade_handler
           @guard.synchronize do
             client.busy = false
+            client.waiting_since = Kemal::HTTP2.now
             finish_handler
           end
         end

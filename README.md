@@ -134,8 +134,9 @@ Override individual settings with named arguments to `Kemal::HTTP2.enable`.
 | `max_streams` | `100` | Per connection, caps both open HTTP/2 streams and running handlers, including handlers still running after a reset |
 | `idle_timeout` | `60.seconds` | Idle HTTP/2 connection with no open streams |
 | `stream_timeout` | `120.seconds` | Stream without protocol progress, also the HTTP/2 socket write timeout |
-| `handshake_timeout` | `10.seconds` | Socket read and write timeout during TLS negotiation |
+| `handshake_timeout` | `10.seconds` | Total time for TLS negotiation, also its socket read and write timeout |
 | `fallback_timeout` | `60.seconds` | HTTP/1.1 socket read and write timeout after negotiation, including keep-alive and upgrades |
+| `headers_timeout` | `30.seconds` | Total time to receive a request head. HTTP/1.1 adds it to `fallback_timeout`, which covers the wait for the first byte |
 
 **Upgrading from unlimited defaults.** Omitting `max_connections`,
 `max_handlers` or `fallback_timeout` now applies the limits above.
@@ -160,6 +161,10 @@ Include SSE, upgraded connections and application cleanup in capacity
 planning. Detached background work needs a separate limit.
 
 Timeouts must be positive. The session checks inactivity once per second.
+The listener checks the total time for TLS negotiation and HTTP/1.1 request
+heads at the same interval, so a peer sending one byte at a time can't hold
+a connection slot indefinitely. With `fallback_timeout: nil` there is no
+limit on slow HTTP/1.1 request heads.
 Payload fragments of a DATA frame or header block count as progress on
 the receiving stream even before the frame is complete.
 Send SSE heartbeats more frequently than the stream timeout. Set the
@@ -242,6 +247,7 @@ Counters start at zero for each listener. No metrics endpoint is installed.
 | `refused_streams` | HTTP/2 REFUSED_STREAM resets submitted by the adapter. |
 | `handshake_failures` | Failed TLS handshakes, including timeouts, excluding failures during shutdown. |
 | `idle_timeouts`, `stream_timeouts` | HTTP/2 sessions drained for inactivity and streams cancelled for lack of progress, respectively. |
+| `header_timeouts` | Connections closed for exceeding `headers_timeout`. |
 | `stream_closures` | Tracked HTTP/2 streams grouped by their final close reason. |
 
 The closure histogram is a copy. Keys are `:no_error`, `:refused`,
