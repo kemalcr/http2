@@ -50,5 +50,50 @@ module Kemal::HTTP2
     private def mark_headers_written
       @wrote_headers = true
     end
+
+    private class Body
+      # IO::Buffered uses @buffer_size both as allocation size and as the
+      # threshold for publishing a write. Grow before a small buffer would
+      # cause an early flush, leaving the configured threshold observable.
+      private SMALL_BUFFER = 1024
+      @full_size : Int32?
+
+      def buffer_size : Int32
+        @full_size || super
+      end
+
+      def buffer_size=(value)
+        return value if @full_size == value
+        super
+      end
+
+      def write(slice : Bytes) : Nil
+        prepare_buffer(slice.size)
+        super
+      end
+
+      def write_byte(byte : UInt8) : Nil
+        prepare_buffer(1)
+        super
+      end
+
+      private def prepare_buffer(count)
+        return if count.zero? || sync? || closed?
+        if limit = @full_size
+          return if count < SMALL_BUFFER && count <= SMALL_BUFFER - @out_count
+          # Large writes bypass the buffer, except for a possible tail
+          # when the output is configured to flush on newline.
+          return if count >= limit && !flush_on_newline?
+          buffer = Bytes.new(limit)
+          @out_buffer.copy_to(buffer.to_unsafe, @out_count) if @out_count > 0
+          @out_buffer = buffer.to_unsafe
+          @buffer_size = limit
+          @full_size = nil
+        elsif @out_buffer.null? && count < SMALL_BUFFER && @buffer_size > SMALL_BUFFER
+          @full_size = @buffer_size
+          @buffer_size = SMALL_BUFFER
+        end
+      end
+    end
   end
 end

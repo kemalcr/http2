@@ -2,6 +2,43 @@ require "spec"
 require "../src/http2"
 
 describe Kemal::HTTP2::Response do
+  it "buffers small writes without reserving a full response block" do
+    events = Channel(Kemal::HTTP2::Event).new(2)
+    response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
+    output = response.output.as(HTTP::Server::Response::Output)
+    limit = output.buffer_size
+    output.write_byte(65_u8)
+    response.print "b" * 1023
+    output.buffer_size.should eq(limit)
+    output.@buffer_size.should eq(1024)
+    output.buffer_size = limit
+    expect_raises(ArgumentError) { output.buffer_size = 512 }
+    expect_raises(ArgumentError) { output.buffer_size = 1024 }
+    response.headers_sent?.should be_false
+    output.write_byte(67_u8)
+    output.@buffer_size.should eq(limit)
+    response.print "d" * (limit - 1025)
+    response.headers_sent?.should be_false
+    response.discard_unsent_body.should be_true
+    response.close
+    events.receive.as(Kemal::HTTP2::Headers).fields.should eq([{":status", "200"}, {"content-length", "0"}])
+  end
+
+  it "keeps a smaller configured output limit across a reset" do
+    events = Channel(Kemal::HTTP2::Event).new(2)
+    response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
+    output = response.output.as(HTTP::Server::Response::Output)
+    output.buffer_size = 128
+    response.print "a" * 127
+    response.reset
+    output.buffer_size.should eq(128)
+    response.print "b" * 64
+    response.print "c" * 64
+    response.headers_sent?.should be_false
+    response.discard_unsent_body.should be_true
+    response.close
+  end
+
   it "keeps counting HEAD output across a reset and a flush" do
     events = Channel(Kemal::HTTP2::Event).new(4)
     response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), true)

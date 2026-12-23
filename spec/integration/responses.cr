@@ -1,5 +1,37 @@
 require "digest/sha256"
 
+get "/grow-response/:size" do |env|
+  size = env.params.url["size"].to_i
+  env.response.print "a" * 1023
+  env.response.output.write_byte(98_u8)
+  env.response.print "c" * (size - 1024)
+  env.response.headers["X-Buffered"] = "yes" unless env.response.headers_sent?
+  ""
+end
+
+get "/output-mode/:mode" do |env|
+  response = env.response
+  response.reset # Exercise the body directly even with compression enabled.
+  output = response.output.as(HTTP::Server::Response::Output)
+  output.buffer_size = 4096
+  output << "prefix"
+  case env.params.url["mode"]
+  when "sync"
+    output.sync = true
+    output.write_byte(33_u8)
+  when "line"
+    output.flush_on_newline = true
+    # The part after the newline fits the configured buffer.
+    output << "x" * 3000 + "\n" + "y" * 2000
+  when "direct"
+    output << "z" * 4096
+  else
+    output << "b" * 4090
+    raise "Premature flush" if response.headers_sent?
+  end
+  ""
+end
+
 headers_ack = Channel(Nil).new(1)
 get "/flush-headers" do |env|
   env.response.cookies["stage"] = HTTP::Cookie.new("stage", "started")
