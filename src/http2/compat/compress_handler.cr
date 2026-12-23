@@ -81,27 +81,34 @@ module Kemal::HTTP2
 
         def write(slice : Bytes) : Nil
           return if slice.empty?
-          select_coding(writing: true) unless @decided
-          @io.write(slice)
+          destination(writing: true).write(slice)
         end
 
         def flush : Nil
           # An early GET flush commits identity. Match that choice on HEAD
           # even though its headers wait for the final byte count.
-          select_coding unless @decided
-          @io.flush
+          destination.flush
         end
 
         def close : Nil
-          select_coding unless @decided
-          @io.close
+          destination.close
         end
 
         def closed? : Bool
           @io.closed?
         end
 
-        private def select_coding(*, writing = false)
+        # Middleware may restore the source length after the first write.
+        # Leave the wire length to the body buffer or HEAD counter on close.
+        private def destination(*, writing = false) : IO
+          select_coding(writing: writing) unless @decided
+          if @coding && !@context.response.headers_sent?
+            @context.response.headers.delete("Content-Length")
+          end
+          @io
+        end
+
+        private def select_coding(*, writing)
           @decided = true
           response = @context.response
           headers = response.headers
@@ -123,7 +130,6 @@ module Kemal::HTTP2
           # Re-encoding would invalidate an application-supplied digest.
           return if DIGEST_FIELDS.any? { |name| headers.has_key?(name) }
 
-          headers.delete("Content-Length")
           @coding = coding
           prepare_headers
           @io = case coding

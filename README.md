@@ -275,7 +275,9 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   uses a zero timestamp to keep the bytes stable across requests.
   If middleware edits the headers after the first write, the adapter
   restores the selected coding and updates `Vary` and the final `ETag`
-  before sending the buffered response.
+  before sending the buffered response. Dynamic compression drops a
+  reintroduced source length. Buffered output and HEAD use the encoded
+  byte count, and streaming output omits the length.
   A flush before the first body byte selects identity for both GET and
   HEAD. HTTP/1.1 keeps Crystal's compression middleware.
 - On HTTP/2, `discard_unsent_body` clears the buffered body, any pending

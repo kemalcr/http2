@@ -39,3 +39,15 @@ get "/late-fields" do |env|
   response.flush if env.params.query["flush"]?
   ""
 end
+
+get "/encoded-length/:mode" do |env|
+  response = env.response
+  mode = env.params.url["mode"]
+  body = "π" * 100
+  tail = mode == "stream" ? (0...20_000).join(",") : ""
+  response.print body
+  # Middleware measures the original bytes while the encoder is active.
+  response.content_length = body.bytesize + tail.bytesize
+  response.flush if mode == "flush"
+  tail
+end
