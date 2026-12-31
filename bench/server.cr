@@ -20,6 +20,17 @@ get "/download" do |env|
   ""
 end
 
+# Consume a streaming upload without sending the entire payload back.
+post "/upload" do |env|
+  body = env.request.body.not_nil!
+  buffer = uninitialized UInt8[16_384]
+  count = 0_i64
+  while (n = body.read(buffer.to_slice)) > 0
+    count += n
+  end
+  count.to_s
+end
+
 post "/copy" do |env|
   env.response.content_type = "application/octet-stream"
   IO.copy(env.request.body.not_nil!, env.response)
