@@ -211,9 +211,11 @@ When the initial HTTP/2 headers end the stream, an explicit
 length field, the body is `nil` and the field stays absent, including
 on POST and PUT requests.
 Read large bodies incrementally. The receive buffer allocates on the
-first nonempty DATA chunk. It starts at 4 KiB for small uploads and grows
-with unread bytes up to the 65,535-byte stream window. The adapter releases
-the buffer once the upload has ended and the last byte has been read.
+first nonempty DATA chunk. Up to 256 bytes fit in a small initial ring.
+A larger first chunk skips this stage and starts with at least 4 KiB.
+The ring grows with unread bytes up to the 65,535-byte stream window.
+The adapter releases the buffer once the upload has ended and the last
+byte has been read.
 Cancellation discards unread data immediately. A handler that only needs a
 prefix can close the HTTP/2 request body to release unread data and still
 send its response. At 100 fully buffered uploads,
