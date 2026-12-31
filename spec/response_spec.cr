@@ -1,7 +1,132 @@
 require "spec"
 require "../src/http2"
 
+private def next_response_event(events)
+  select
+  when event = events.receive
+    event
+  when timeout(1.second)
+    fail "Missing response event"
+  end
+end
+
 describe Kemal::HTTP2::Response do
+  it "releases a large output after the final copy and never after a cancelled copy" do
+    {false, true}.each do |cancel|
+      events = Channel(Kemal::HTTP2::Event).new(2)
+      stream = Kemal::HTTP2::Stream.new(1, events)
+      pool = Kemal::HTTP2::BufferPool.new
+      response = Kemal::HTTP2::Response.new(stream, false, pool)
+      output = response.output.as(HTTP::Server::Response::Output)
+      output.buffer_size = 32_768
+      source = Bytes.new(16_384) { |i| (i % 251).to_u8 }
+      response.write(source)
+      result = Channel(Exception?).new(1)
+      spawn do
+        begin
+          response.close
+          result.send(nil)
+        rescue ex
+          result.send(ex)
+        end
+      end
+
+      chunk = next_response_event(events).as(Kemal::HTTP2::Output)
+      address = chunk.bytes.to_unsafe.address
+      stream.queue_output(chunk) { fail "Unexpected resume" }
+      flags = 0_u32
+      bytes = Bytes.new(source.size)
+      n = bytes.size - 1
+      stream.provide(bytes.to_unsafe, n, pointerof(flags)).should eq(n)
+      pool.take(32_768).should be_nil
+      if cancel
+        stream.done(LibKemalH2::CANCEL)
+      else
+        stream.provide(bytes.to_unsafe + n, 1, pointerof(flags)).should eq(1)
+        bytes.should eq(source)
+      end
+      select
+      when error = result.receive
+        if cancel
+          error.should be_a(IO::Error)
+        else
+          error.should be_nil
+          output.@out_buffer.null?.should be_true
+          expect_raises(ArgumentError) { output.buffer_size = 512 }
+          cleared = pool.take(32_768).not_nil!
+          cleared.to_unsafe.address.should eq(address)
+          cleared.all?(&.zero?).should be_true
+        end
+      when timeout(1.second)
+        fail "Buffered writer did not finish"
+      end
+      response.close
+      pool.take(32_768).should be_nil
+    end
+  end
+
+  it "reuses upload storage on response growth and keeps it across a reset" do
+    events = Channel(Kemal::HTTP2::Event).new(2)
+    pool = Kemal::HTTP2::BufferPool.new
+    input = Kemal::HTTP2::Input.new(1, events, pool)
+    input.push(Bytes.new(32_768, 42_u8))
+    address = input.@buffer.to_unsafe.address
+    input.close
+    response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(3, events), false, pool)
+    output = response.output.as(HTTP::Server::Response::Output)
+    output.buffer_size = 32_768
+    response.print "a"
+    response.print "b" * 5000
+    output.@out_buffer.address.should eq(address)
+    response.reset
+    pool.take(32_768).should be_nil
+    response.close
+    pool.take(32_768).not_nil!.all?(&.zero?).should be_true
+  end
+
+  it "never recycles a direct write supplied by the caller" do
+    pool = Kemal::HTTP2::BufferPool.new
+    events = Channel(Kemal::HTTP2::Event).new(2)
+    stream = Kemal::HTTP2::Stream.new(1, events)
+    response = Kemal::HTTP2::Response.new(stream, false, pool)
+    response.output.as(HTTP::Server::Response::Output).buffer_size = 32_768
+    payload = Bytes.new(32_768, 91_u8)
+    done = Channel(Nil).new(1)
+    spawn do
+      response.write(payload)
+      response.close
+      done.send(nil)
+    end
+    next_response_event(events).should be_a(Kemal::HTTP2::Headers)
+    chunk = next_response_event(events).as(Kemal::HTTP2::Output)
+    chunk.bytes.to_unsafe.should eq(payload.to_unsafe)
+    stream.queue_output(chunk) { fail "Unexpected resume" }
+    flags = 0_u32
+    copied = Bytes.new(payload.size)
+    stream.provide(copied.to_unsafe, copied.size, pointerof(flags)).should eq(copied.size)
+    select
+    when done.receive
+    when timeout(1.second)
+      fail "Direct write did not finish"
+    end
+    pool.take(32_768).should be_nil
+    payload.should eq(copied)
+  end
+
+  it "keeps a shallow copy's buffer out of the cache" do
+    pool = Kemal::HTTP2::BufferPool.new
+    stream = Kemal::HTTP2::Stream.new(1, Channel(Kemal::HTTP2::Event).new(2))
+    response = Kemal::HTTP2::Response.new(stream, false, pool)
+    output = response.output.as(HTTP::Server::Response::Output)
+    output.buffer_size = 32_768
+    response.print "a" * 5000
+    copy = output.dup
+    response.reset
+    response.close
+    pool.take(32_768).should be_nil
+    copy.@out_buffer[0].should eq(97_u8)
+  end
+
   it "buffers small writes without reserving a full response block" do
     events = Channel(Kemal::HTTP2::Event).new(2)
     response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)

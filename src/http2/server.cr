@@ -11,7 +11,7 @@ module Kemal::HTTP2
     getter fallback_timeout : Time::Span?
     getter headers_timeout : Time::Span
     # :nodoc:
-    getter upload_pool = Input::Pool.new
+    getter upload_pool = BufferPool.new
     @guard = Lock.new
     @connections = 0
     @handlers = 0

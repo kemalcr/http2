@@ -5,33 +5,7 @@ module Kemal::HTTP2
     WINDOW = 65_535
 
     # :nodoc:
-    # Each listener retains at most 256 KiB per size class. Only Input
-    # takes this lock while holding its own lock, never the reverse.
-    class Pool
-      private BYTES_PER_SIZE = 256 * 1024
-      @lock = Lock.new
-      @buffers = {16_384 => Array(Bytes).new, 32_768 => Array(Bytes).new, WINDOW => Array(Bytes).new}
-
-      def take(size : Int32) : Bytes?
-        return if size < 16_384
-        @lock.synchronize { @buffers[size]?.try &.pop? }
-      end
-
-      def recycle(buffer : Bytes) : Nil
-        return if buffer.size < 16_384
-        # Clear the previous upload before another stream can take it.
-        buffer.fill(0_u8)
-        @lock.synchronize do
-          if bucket = @buffers[buffer.size]?
-            bucket << buffer if bucket.size < BYTES_PER_SIZE // buffer.size
-          end
-        end
-      end
-
-      def close : Nil
-        @lock.synchronize { @buffers.clear }
-      end
-    end
+    alias Pool = BufferPool
 
     @lock = Lock.new
     @ready = Channel(Nil).new(1)

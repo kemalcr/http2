@@ -16,9 +16,9 @@ module Kemal::HTTP2
 
     private CONNECTION_FIELDS = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te"}
 
-    def initialize(@stream : Stream, @head : Bool)
+    def initialize(@stream : Stream, @head : Bool, pool : BufferPool? = nil)
       super(IO::Memory.new(0), "HTTP/2.0")
-      install_body
+      install_body(pool)
     end
 
     # HTTP/1.1 reuses a response for the next request. This response
@@ -172,10 +172,12 @@ module Kemal::HTTP2
       @declared_length : Int64?
       @ending = false
       @finished = false
+      @pooled = false
+      @released = false
       @pending_headers : Array(Tuple(String, String))?
       @written = 0_i64
 
-      def initialize(io, @stream : Stream, @discard_body : Bool)
+      def initialize(io, @stream : Stream, @discard_body : Bool, @pool : BufferPool?)
         super(io)
       end
 
@@ -234,6 +236,8 @@ module Kemal::HTTP2
         return if closed?
         @ending = true
         super
+        # The final flush has returned. No borrowed bytes are outstanding.
+        release_buffer
         # A header-only flush closed the response side while the handler
         # still owned the upload. It can now release any unread input.
         @stream.reset(LibKemalH2::NO_ERROR) if @stream.keep_input?

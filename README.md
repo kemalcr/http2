@@ -222,9 +222,9 @@ send its response. At 100 fully buffered uploads,
 budget about 6.25 MiB per connection for the live rings, plus temporary
 allocations, handler, TLS and protocol overhead.
 
-Each listener reuses cleared upload buffers across streams. It caches at
+Each listener reuses cleared buffers across streams. It caches at
 most sixteen 16 KiB buffers, eight 32 KiB buffers and four 65,535-byte
-buffers (under 768 KiB of idle buffer capacity in total). A ring returns
+buffers (under 768 KiB of idle buffer capacity in total). An upload ring returns
 only after growth has copied its unread bytes, the last read and end of
 stream have both occurred, or the body has been cancelled. Shallow copies
 opt out of reuse. Closing the listener drops cached buffers and prevents
@@ -247,6 +247,12 @@ Crystal sends a write equal to the buffer size directly. The buffer grows
 as needed, up to the configured size, with at most three copies of pending
 data. The configured size still determines when a write bypasses buffering
 and how long a draft can be replaced or its length inferred.
+
+Responses using a 32 KiB output buffer share the listener's eight slots
+of that size with uploads. A successful close returns the buffer after
+the session has copied all pending bytes. A cancelled copy or shallow
+copy of the output leaves the storage to the garbage collector. Direct
+writes keep the caller's storage out of the cache.
 
 On Linux, the adapter enables `TCP_NODELAY` after negotiating HTTP/2
 over TCP. This reduces delays between small writes on different streams
@@ -501,6 +507,11 @@ response size, middleware, CPU work and downstream latency.
 Set `ECHO_BYTES=16384` to replace the delayed GET with a binary POST to
 `/copy`. The client checks every echoed byte. This measures streaming in
 both directions without an artificial delay.
+
+To measure the response path alone, set `RESPONSE_BYTES=16384` and
+leave `ECHO_BYTES` unset. The server prepares a fixed binary payload
+once and serves it on `GET /download` without a delay. The client
+checks every response against that payload.
 
 To measure wire size with repeated headers, use the local counting relay.
 Each protocol uses one warmed connection for 250 identical exchanges.
