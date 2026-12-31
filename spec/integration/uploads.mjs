@@ -67,7 +67,7 @@ export default async function uploads({ session, h2 }) {
 
   // Cross both socket read sizes and return to a small request on the same
   // connection. TLS records and DATA frames can split at different offsets.
-  for (const size of [4095, 4096, 4097, 16383, 16384, 16385, 37]) {
+  for (const size of [255, 256, 257, 4095, 4096, 4097, 16383, 16384, 16385, 37]) {
     await checkCopy(session, size, size);
   }
 

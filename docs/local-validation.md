@@ -419,6 +419,45 @@ fell by 0.45 ms. Reuse reduced allocation on the larger transfers by
 about 54%. The retained idle capacity is a fixed cost per warmed listener.
 Measure RSS separately from allocation rate.
 
+#### Small upload prefixes
+
+`5f61fdb` uses a 256-byte ring for short initial chunks. A larger first
+chunk skips this stage. A growing body that starts small may require one
+extra copy of up to 256 bytes. The comparison below uses `820584b` as the
+baseline. The 128-byte echo ran 32,000 requests per trial, 32 in flight,
+eight sessions and one worker, with six trials per build. Larger rows
+use the same trials as the large ring comparison above.
+
+| Echo, in flight | Requests/s | p99 ms | CPU µs/request | Allocated bytes/request |
+| --- | ---: | ---: | ---: | ---: |
+| 128 bytes, 32 | 59,850 → 60,393 | 1.35 → 1.30 | 19.99 → 15.63 | 8,947 → 5,130 |
+| 16 KiB, 32 | 28,343 → 28,090 | 2.22 → 2.22 | 83.15 → 81.03 | 37,919 → 37,958 |
+| 128 KiB, 16 | 5,410 → 5,482 | 4.33 → 4.24 | 243.23 → 236.63 | 52,009 → 51,683 |
+| 128 KiB, 32 | 5,505 → 5,587 | 8.31 → 8.03 | 253.50 → 253.04 | 53,598 → 53,357 |
+
+The small echo allocated 43% fewer bytes per request. Throughput on
+the 16 KiB echo fell 0.9% from the pool-only build while p99 stayed
+flat. These short, local runs include the client.
+
+The mixed workload held 1,000 sessions with a short prefix on half
+the uploads. Both builds ran three rounds on four workers with
+`TRACK_SESSIONS=1`, explicit GC and `SETTLE_SECONDS=2`. Mean GC
+allocation per round fell from 40,151 to 36,269 KiB. Median heap in use
+at 1,000 sessions fell from 42,160 to 41,128 KiB. Both builds closed
+9,021 streams and released all tracked sessions by the second drain.
+RSS remained elevated after drain. The mixed runs overlapped other
+local checks and are intended to measure allocation and recovery.
+
+A separate six-round run of `5f61fdb` used automatic GC during the
+workload and a final explicit collection after ten idle seconds
+(`FORCE_GC=0 FINAL_GC=1 SETTLE_SECONDS=10`). It closed 18,042 streams.
+Handlers, sessions and connections returned to zero after each round.
+The first batch of sessions had no live targets by the fourth drain.
+Median RSS at drain rose from 264,736 KiB in the first three rounds
+to 304,800 KiB in the last three. After the quiet period, heap in use
+fell from 21,164 to 11,132 KiB on collection while RSS stayed near
+207,000 KiB. This run does not establish a steady-state RSS limit.
+
 ## Sustained connections
 
 ### Initial macOS run at `8f845d5`
