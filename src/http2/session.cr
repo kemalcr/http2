@@ -8,6 +8,10 @@ module Kemal::HTTP2
     # Only the session admits work. Workers release their own slots.
     @handlers = Atomic(Int32).new(0)
     @events = Channel(Event).new(16)
+    # The reader can fill one buffer while the session processes the
+    # other. Each SocketInput removes one slot until its callbacks finish.
+    private READ_SLOTS = 2
+    @read_buffers = Channel(Bytes).new(READ_SLOTS)
     @stop = Channel(Nil).new
     @abort = Channel(Nil).new
     @draining = false
@@ -59,6 +63,7 @@ module Kemal::HTTP2
         flush
       end
     ensure
+      @read_buffers.close # Wake a reader waiting for a buffer.
       @events.close
       # A retained request body can keep this channel alive. Drop queued
       # buffers before releasing writers, without processing their events.
@@ -74,11 +79,13 @@ module Kemal::HTTP2
 
     private def read_socket
       raw = @transport.raw
-      # Each queued slice retains its backing buffer. Keep short exchanges
-      # small and switch to full-sized reads once this connection fills one.
+      # Grow each slot lazily after a full read. A short exchange can
+      # stay at 4 KiB even when it spans several TLS records.
       capacity = 4096
+      READ_SLOTS.times { @read_buffers.send(Bytes.empty) }
       loop do
-        buffer = Bytes.new(capacity)
+        buffer = @read_buffers.receive
+        buffer = Bytes.new(capacity) if buffer.size < capacity
         n = raw.read(buffer)
         break if n == 0
         @events.send(SocketInput.new(buffer, n))
@@ -92,11 +99,18 @@ module Kemal::HTTP2
       end
     end
 
+    private def receive_input(event : SocketInput, &)
+      @transport.receive(event) { |bytes| yield bytes }
+      # All borrowed plaintext has been consumed or copied by now.
+      # Returning the slot taken by this event always has room.
+      @read_buffers.send(event.buffer)
+    end
+
     private def handle(event)
       case event
       when SocketInput
         now = Kemal::HTTP2.now
-        @transport.receive(event) do |bytes|
+        receive_input(event) do |bytes|
           @input.feed(bytes) do |part, payload_size|
             next if payload_size && handled_control?(part, payload_size)
             if (id = @fragment_id) && (stream = @streams[id]?)

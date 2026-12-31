@@ -134,6 +134,41 @@ private def check_buffers(server, cert, protocol, buffered)
   first.should eq(42_u8)
 end
 
+private class ReadSession < Kemal::HTTP2::Session
+  def check_reuse(payload)
+    spawn read_socket
+    received = IO::Memory.new
+    buffers = Set(UInt64).new
+    while received.size < payload.size
+      select
+      when event = @events.receive
+        input = event.as(Kemal::HTTP2::SocketInput)
+        buffers << input.buffer.to_unsafe.address
+        receive_input(input) { |bytes| received.write(bytes) }
+      when timeout(3.seconds)
+        fail "Reader did not recover a socket buffer"
+      end
+    end
+    received.to_slice.should eq(payload)
+    # Each of the two slots can grow once, from 4 KiB to 16 KiB.
+    buffers.size.should be <= 4
+  ensure
+    @read_buffers.close
+    @events.close
+  end
+end
+
+private def check_socket_reuse(server, cert)
+  payload = Bytes.new(131_073) { |i| (i % 251).to_u8 }
+  first = with_transport(server, cert, "h2", true, payload) do |socket|
+    listener = Kemal::HTTP2::Server.new(HTTP::ErrorHandler.new)
+    ReadSession.new(listener, socket).check_reuse(payload)
+    socket.write_byte(42_u8)
+    socket.flush
+  end
+  first.should eq(42_u8)
+end
+
 private def check_session_teardown(server, cert)
   with_transport(server, cert, "h2", true) do |socket|
     listener = Kemal::HTTP2::Server.new(HTTP::ErrorHandler.new)
@@ -147,6 +182,7 @@ private def check_session_teardown(server, cert)
     events.send(Kemal::HTTP2::Output.new(1, Bytes.new(32_768), true))
     events.send(Kemal::HTTP2::Reset.new(1))
     session.run
+    session.@read_buffers.closed?.should be_true
     events.closed?.should be_true
     expect_raises(Channel::ClosedError) { events.receive }
     stream.input.not_nil!.closed?.should be_true
@@ -168,6 +204,7 @@ describe Kemal::HTTP2::Transport do
         Kemal::HTTP2::Transport.configure(server)
         check_timeouts(server, cert.path)
         check_fragmented_input(server, cert.path)
+        check_socket_reuse(server, cert.path)
         check_session_teardown(server, cert.path)
         check_buffers(server, cert.path, "h2", true)
         check_buffers(server, cert.path, "http/1.1", true)

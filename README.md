@@ -225,6 +225,9 @@ gets its earlier read mode back after negotiation. HTTP/2 reads encrypted
 bytes directly into 4 KiB buffers. After a read fills one, subsequent
 reads on that connection use 16 KiB buffers. Once OpenSSL has copied
 the encrypted bytes, the session reuses that read buffer for plaintext.
+Each connection rotates two buffers between the reader and the session.
+The reader waits for a free buffer when both are in use. This bounds
+socket read storage at 32 KiB per connection after growth.
 The TLS wrapper batches small HTTP/2 writes in at most 4 KiB. The stream
 upload window is unchanged.
 
