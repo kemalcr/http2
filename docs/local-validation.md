@@ -203,6 +203,109 @@ The corresponding HTTP/1.1 runs used 32 sockets and reached 12,833 and
 12,953 requests per second. HTTP/2 used one socket. These measurements
 show a tradeoff on this workload and do not establish a speedup.
 
+### Reusing socket buffers and sending buffered responses
+
+Large uploads benefited most from socket buffer reuse. Previously every
+socket read allocated a fresh buffer. Short exchanges now reuse a single
+4 KiB buffer. A full read enables two 16 KiB buffers so another read
+can overlap frame processing. The session returns each buffer after
+TLS, frame parsing and all callbacks finish. A single buffer also reduced
+allocations, but the 16 KiB pilot had higher p99 latency with one buffer
+(4.47 ms versus 2.99 ms with two).
+
+A response that fits in the output buffer can now send its final headers
+and body to the session together. This avoids a second event and TLS
+flush. The handler still waits for the copy. Explicit flushes publish
+headers immediately. A separate experiment batching unrelated events
+slowed the 128 KiB echo in a pilot and was dropped. For short bodies a
+129-byte initial buffer saves space. A response that grows beyond that
+stage may need one extra copy.
+
+#### Loopback comparison
+
+The baseline was `da7e7fe` (library at `3c0a282` plus the benchmark
+counters). The updated build was `ce1d716`. Both used Crystal 1.22.3
+release builds, Kemal 1.15.0, libnghttp2 1.72.0 and OpenSSL 4.1.1 on
+macOS arm64, Apple M4 Max. Node 26.15.1 ran on the same host and
+checked every response. For each workload the launch order was baseline,
+updated, updated, baseline. Each launch ran three trials with a warmup
+request per client worker. Entries show the **median of six trials**
+per build, baseline → updated.
+
+GET returned a short request-specific string. Only the row marked 2 ms
+included a route delay. Echo sizes are bytes in each direction. CPU is
+process user plus system time, including GC workers. Allocation is the
+change in `GC.stats.total_bytes` per request. The two process snapshots
+use a separate HTTP/1.1 connection outside the client timer.
+
+| Workload, in flight | Requests/s | p95 ms | p99 ms | CPU µs/request | Allocated KiB/request |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| GET, serial | 17,994 → 21,973 | 0.06 → 0.05 | 0.13 → 0.06 | 34.28 → 23.50 | 11.72 → 6.08 |
+| GET, 64 | 101,522 → 104,238 | 0.88 → 0.86 | 1.19 → 1.21 | 10.54 → 8.38 | 7.20 → 5.22 |
+| GET, 128 | 81,423 → 85,638 | 2.09 → 2.04 | 2.79 → 2.42 | 12.27 → 10.80 | 7.92 → 5.34 |
+| GET, 128, 2 ms | 44,085 → 48,018 | 3.58 → 3.25 | 4.11 → 3.84 | 18.23 → 12.20 | 7.88 → 5.52 |
+| 16 KiB, 32 | 19,625 → 23,530 | 2.38 → 2.33 | 2.65 → 2.97 | 166.78 → 119.58 | 76.85 → 53.24 |
+| 128 KiB, 16 | 3,874 → 5,064 | 4.92 → 3.95 | 5.36 → 4.50 | 656.34 → 343.51 | 284.19 → 109.19 |
+| 128 KiB, 32 | 3,906 → 5,106 | 9.91 → 8.21 | 10.74 → 9.16 | 656.55 → 353.17 | 287.93 → 116.83 |
+
+The 128 KiB echo used 46–48% less CPU time per request and 59–62%
+fewer allocated bytes. The four-worker throughput ranges were
+3,828–3,950 and 5,048–5,140 requests/s. For undelayed concurrent GETs,
+the throughput ranges overlapped. The 16 KiB echo improved throughput
+by 20% but p99 increased by 0.32 ms. All six updated p99 observations
+were higher than any of the baseline observations for that workload.
+
+The 128 KiB, 16 in-flight row uses a repeat with no concurrent builds.
+An earlier run overlapped the end of the interoperability checks. Its
+throughput rose from 3,896 to 5,006 requests/s while p99 rose from 5.44
+to 5.76 ms. These short runs measure both the server and the local client.
+Recheck tail latency under the intended load before tuning concurrency.
+
+To repeat one launch for the 128 KiB, 16 in-flight row, run
+
+```sh
+WORKERS=1 H2_SESSIONS=4 CONCURRENCY=16 REQUESTS=4000 ECHO_BYTES=131072 \
+  DELAY_MS=0 TRIALS=3 H2_ONLY=1 RESOURCES=1 RELEASE=1 \
+  script/local-server bench/server.cr node bench/client.mjs
+```
+
+For the other rows keep the same flags and adjust the workload as follows.
+
+| Workload, in flight | Workers | Sessions | Requests per trial |
+| --- | ---: | ---: | ---: |
+| GET, serial | 1 | 1 | 16,000 |
+| GET, 64 | 1 | 1 | 64,000 |
+| GET, 128 | 4 | 8 | 64,000 |
+| GET, 128, 2 ms | 4 | 8 | 38,400 |
+| 16 KiB, 32 | 1 | 8 | 16,000 |
+| 128 KiB, 32 | 4 | 8 | 4,000 |
+
+Set `ECHO_BYTES=0` for GET and `16384` for the 16 KiB echo. Set
+`DELAY_MS=2` only for the delayed GET.
+
+#### Long-lived connections
+
+The [mixed workload](../README.md#local-benchmarks) held 1,000 sessions
+with an event stream and an unfinished upload on each, plus one paused
+file transfer. Each build ran three rounds with four workers,
+`TRACK_SESSIONS=1`, explicit GC at each snapshot and two seconds to
+settle. Each closed 9,021 streams. Active handlers and connections
+returned to zero after every round and the first batch of sessions had
+no live targets in the weak-reference sample by the second drain.
+
+| Measurement (KiB) | Baseline | Two buffers from the start | Second buffer after a full read |
+| --- | ---: | ---: | ---: |
+| Mean GC allocation per round | 68,712 | 45,007 | 41,534 |
+| Median heap in use at 1,000 sessions | 44,408 | 50,368 | 41,608 |
+| Median RSS at 1,000 sessions | 278,960 | 267,600 | 259,664 |
+| Highest sampled RSS | 292,768 | 284,624 | 281,936 |
+
+The initial two-buffer version (`ebe0c31`) increased live heap usage.
+Delaying the second buffer reduced allocation per round by 40% and
+median full-load RSS by 7% relative to the baseline. Connections that
+fill the first buffer can still retain both larger buffers until they
+close. These short runs with explicit GC do not establish a memory limit.
+
 ## Sustained connections
 
 ### Initial macOS run at `8f845d5`

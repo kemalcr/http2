@@ -475,7 +475,9 @@ WORKERS=2 REQUESTS=51200 CONCURRENCY=128 H2_SESSIONS=8 TRIALS=3 \
 Set `RESOURCES=1` to sample server CPU time and cumulative GC allocation
 before and after each timed trial. The per-request deltas include the cost
 of the benchmark control requests and other process activity. Use long
-trials to amortize that cost. Allocation measures churn, not resident memory.
+trials to amortize that cost. Allocation measures churn. See the
+[buffer and response comparison](docs/local-validation.md#reusing-socket-buffers-and-sending-buffered-responses)
+for latency, CPU time, allocation and resident memory measurements.
 
 Each worker on the client issues its next request after the previous one
 finishes. `CONCURRENCY` is the total across sessions. Each session carries
