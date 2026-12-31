@@ -14,6 +14,10 @@ async function checkCopy(session, size, seed) {
 }
 
 export default async function uploads({ session, h2 }) {
+  // A single ongoing upload keeps the initial connection window.
+  await checkCopy(session, 131073, 1);
+  assert.ok(session.state.remoteWindowSize <= 65535);
+
   // A final decision made from the request headers needs no upload.
   for (const [fields, expect, status] of [
     [{ ":method": "CONNECT", ":authority": "example.org:443" }, "100-continue", 501],
@@ -117,5 +121,10 @@ export default async function uploads({ session, h2 }) {
   // Multiple bidirectional transfers share one connection and exceed both
   // the stream and connection windows. Each has a distinct binary payload.
   await Promise.all(Array.from({ length: 8 }, (_, i) => checkCopy(session, 131073 + i, i)));
+  // Only the shared window grows. Available credit varies with the
+  // last WINDOW_UPDATE, so check the range after all transfers finish.
+  assert.equal(session.remoteSettings.initialWindowSize, 65535);
+  assert.ok(session.state.remoteWindowSize > 65535);
+  assert.ok(session.state.remoteWindowSize <= 256 * 1024);
   console.log("Early response and concurrent binary transfers passed");
 }
