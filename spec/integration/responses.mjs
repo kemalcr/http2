@@ -43,12 +43,12 @@ export default async function responses({ session, h1, h2, withoutZlib }) {
   session.settings({ initialWindowSize: 0 });
   const blocked = session.request({ ":path": "/fixed" });
   await once(blocked, "response");
-  // A buffered close submits its headers and DATA in the same event.
+  // Hold a response large enough to use the shared 32 KiB buffer.
   // The headers must arrive even though the first DATA cannot be copied.
-  const buffered = session.request({ ":path": "/grow-response/1024", "accept-encoding": "identity" });
+  const buffered = session.request({ ":path": "/grow-response/16384", "accept-encoding": "identity" });
   const [metadata] = await once(buffered, "response");
   assert.equal(metadata["x-buffered"], "yes");
-  assert.equal(metadata["content-length"], "1024");
+  assert.equal(metadata["content-length"], "16384");
   assert.equal(buffered.readableLength, 0);
   const empty = session.request({ ":path": "/flush-empty" });
   const [fields] = await once(empty, "response");
@@ -61,7 +61,7 @@ export default async function responses({ session, h1, h2, withoutZlib }) {
   assert.equal(resumed, "abcdef");
   let bodyAfterCredit = "";
   for await (const chunk of buffered) bodyAfterCredit += chunk;
-  assert.equal(bodyAfterCredit, "a".repeat(1023) + "b");
+  assert.equal(bodyAfterCredit, "a".repeat(1023) + "b" + "c".repeat(15360));
   assert.equal(buffered.rstCode, 0);
 
   const noContent = await h2("/no-content");

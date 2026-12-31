@@ -12,7 +12,7 @@ module Kemal::HTTP2
     end
 
     private def handle_stream(stream, remote, local, expects_continue)
-      response = Kemal::HTTP2::Response.new(stream, stream.method == "HEAD")
+      response = Kemal::HTTP2::Response.new(stream, stream.method == "HEAD", @upload_pool)
       if stream.method == "CONNECT"
         response.respond_with_status(501)
         return

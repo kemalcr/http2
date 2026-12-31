@@ -27,8 +27,8 @@ module Kemal::HTTP2
       super
     end
 
-    private def install_body
-      body = Body.new(@io, @stream, @head)
+    private def install_body(pool)
+      body = Body.new(@io, @stream, @head, pool)
       body.response = self
       @output = @original_output = body
     end
@@ -59,12 +59,51 @@ module Kemal::HTTP2
       private BUFFER_SIZES = {129, 1025, 4097}
       @full_size : Int32?
 
+      private POOLED_SIZE = 32_768
+
+      # A shallow copy could still use the buffer after the original closes.
+      def dup
+        @pool = nil
+        super
+      end
+
+      private def allocate_buffer(size)
+        if size == POOLED_SIZE && (pool = @pool)
+          buffer = pool.take(size) || Bytes.new(size)
+          @pooled = true
+          buffer
+        else
+          Bytes.new(size)
+        end
+      end
+
+      private def out_buffer
+        @out_buffer ||= allocate_buffer(@buffer_size).to_unsafe
+      end
+
+      private def release_buffer
+        # Only the full-sized allocation is eligible. Direct writes
+        # borrow the caller's slice without installing it in @out_buffer.
+        return unless @pooled
+        buffer = Bytes.new(@out_buffer, @buffer_size)
+        @out_buffer = Pointer(UInt8).null
+        @pooled = false
+        @released = true
+        @pool.try &.recycle(buffer)
+      ensure
+        @pool = nil
+      end
+
       def buffer_size : Int32
         @full_size || super
       end
 
       def buffer_size=(value)
         return value if @full_size == value
+        # IO::Buffered normally enforces this using the buffer pointer.
+        if @released && value != buffer_size
+          raise ArgumentError.new("Cannot change buffer_size after buffers have been allocated")
+        end
         super
       end
 
@@ -86,7 +125,7 @@ module Kemal::HTTP2
           # when the output is configured to flush on newline.
           return if count >= limit && !flush_on_newline?
           capacity = next_capacity(count, limit)
-          buffer = Bytes.new(capacity)
+          buffer = allocate_buffer(capacity)
           @out_buffer.copy_to(buffer.to_unsafe, @out_count) if @out_count > 0
           @out_buffer = buffer.to_unsafe
           @buffer_size = capacity

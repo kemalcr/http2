@@ -12,6 +12,14 @@ get "/work/:id" do |env|
   "result-#{env.params.url["id"]}"
 end
 
+# A fixed payload isolates response buffering from upload and generation costs.
+download = Bytes.new(ENV.fetch("RESPONSE_BYTES", "0").to_i) { |i| (i % 251).to_u8 }
+get "/download" do |env|
+  env.response.content_type = "application/octet-stream"
+  env.response.write(download)
+  ""
+end
+
 post "/copy" do |env|
   env.response.content_type = "application/octet-stream"
   IO.copy(env.request.body.not_nil!, env.response)
