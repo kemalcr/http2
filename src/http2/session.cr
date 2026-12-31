@@ -14,6 +14,7 @@ module Kemal::HTTP2
     @read_buffers = Channel(Bytes).new(2)
     @stop = Channel(Nil).new
     @abort = Channel(Nil).new
+    @check_handler_backlog = false
     @expanded_window = false
     @draining = false
     @peer_goaway = false
@@ -143,12 +144,22 @@ module Kemal::HTTP2
       true
     end
 
+    # A busy owner can keep receiving requests while acknowledged
+    # writers are still runnable. Give them one turn before parsing more
+    # input, without waiting for application cleanup or releasing slots.
+    private def take_handler_yield? : Bool
+      return false unless @check_handler_backlog
+      @check_handler_backlog = false
+      @handlers.get > @streams.size
+    end
+
     # Both TCP EOF and TLS close_notify end the owner loop before a flush.
     private def handle(event) : Bool
       case event
       when SocketEOF
         return false
       when SocketInput
+        Fiber.yield if take_handler_yield?
         now = Kemal::HTTP2.now
         return receive_input(event) do |bytes|
           @input.feed(bytes) do |part, payload_size|
