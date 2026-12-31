@@ -225,6 +225,14 @@ send its response. At 100 fully buffered uploads,
 budget about 6.25 MiB per connection for the live rings, plus temporary
 allocations, handler, TLS and protocol overhead.
 
+While the upload is open, the handler reports bytes read to the session
+in batches of at least 32,767 bytes. If one stream reports at least
+65,535 bytes while other streams are open, before it queues response
+data or reaches upload EOF, the session raises the connection receive
+window to 256 KiB for the rest of the connection. This allows more data
+in flight across streams. The per-stream window stays at 65,535 bytes.
+See the [upload measurements](docs/local-validation.md#upload-flow-control).
+
 Each listener reuses cleared buffers across streams. It caches at
 most sixteen 16 KiB buffers, eight 32 KiB buffers and four 65,535-byte
 buffers (under 768 KiB of idle buffer capacity in total). An upload ring returns
@@ -249,7 +257,7 @@ multiple streams are open, up to eight ready buffered responses with
 bodies of at most 128 bytes can share a flush. The session never waits
 for the next response to form a batch. It processes each response
 through libnghttp2 in order and flushes before handling other events.
-Explicit flushes and the upload window are unchanged.
+An explicit flush still takes effect immediately.
 See the [small response and shutdown measurements](docs/local-validation.md#small-responses-and-connection-shutdown).
 
 For buffered HTTP/2 responses, the adapter can start with enough storage
@@ -519,8 +527,13 @@ Set `ECHO_BYTES=16384` to replace the delayed GET with a binary POST to
 `/copy`. The client checks every echoed byte. This measures streaming in
 both directions without an artificial delay.
 
-To measure the response path alone, set `RESPONSE_BYTES=16384` and
-leave `ECHO_BYTES` unset. The server prepares a fixed binary payload
+Set `UPLOAD_BYTES=1048576` to send a binary POST to `/upload`. The
+server reads the body in chunks of up to 16 KiB and the client checks
+the returned byte count. Use only one of `UPLOAD_BYTES`, `ECHO_BYTES`
+and `RESPONSE_BYTES` per run.
+
+To measure the response path alone, set `RESPONSE_BYTES=16384`.
+The server prepares a fixed binary payload
 once and serves it on `GET /download` without a delay. The client
 checks every response against that payload.
 

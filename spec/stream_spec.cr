@@ -56,6 +56,21 @@ describe Kemal::HTTP2::Stream do
     declined.input.should be_nil
   end
 
+  it "counts a full window of upload credit only before output or EOF" do
+    events = Channel(Kemal::HTTP2::Event).new
+    stream = Kemal::HTTP2::Stream.new(1, events)
+    stream.record_upload_credit(32_767).should be_false
+    stream.record_upload_credit(32_767).should be_false
+    stream.record_upload_credit(32_768).should be_true
+    stream.finish_input
+    stream.record_upload_credit(32_768).should be_false
+
+    copy = Kemal::HTTP2::Stream.new(3, events)
+    copy.record_upload_credit(32_768).should be_false
+    copy.queue_output(Kemal::HTTP2::Output.new(3, Bytes[1], false)) { fail "Unexpected resume" }
+    copy.record_upload_credit(32_768).should be_false
+  end
+
   it "acknowledges buffered output only after copying the last byte" do
     stream = Kemal::HTTP2::Stream.new(1, Channel(Kemal::HTTP2::Event).new)
     output = Kemal::HTTP2::Output.new(1, "abc".to_slice, true, [{":status", "200"}])

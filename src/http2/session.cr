@@ -2,6 +2,8 @@ module Kemal::HTTP2
   # The session and its stream map are confined to run's fiber. All native
   # callbacks finish synchronously. Only events cross the application boundary.
   class Session
+    private MULTIPLEXED_WINDOW = 256 * 1024
+
     @native = Pointer(Void).null
     @streams = {} of Int32 => Stream
     # A stream may close while its application fiber is still running.
@@ -12,6 +14,7 @@ module Kemal::HTTP2
     @read_buffers = Channel(Bytes).new(2)
     @stop = Channel(Nil).new
     @abort = Channel(Nil).new
+    @expanded_window = false
     @draining = false
     @peer_goaway = false
     @last_id = 0
@@ -166,7 +169,13 @@ module Kemal::HTTP2
       when Output
         queue_output(event)
       when Consumed
-        return true unless @streams.has_key?(event.id)
+        return true unless stream = @streams[event.id]?
+        # Allow more bytes in flight for sustained uploads. Keep the
+        # smaller window when handlers already stream responses back.
+        if !@expanded_window && @streams.size > 1 && stream.record_upload_credit(event.size)
+          check LibKemalH2.set_local_window_size(@native, 0, 0, MULTIPLEXED_WINDOW)
+          @expanded_window = true
+        end
         check LibKemalH2.consume_stream(@native, event.id, event.size)
       when Reset
         reset(event.id, event.code) if @streams.has_key?(event.id)
