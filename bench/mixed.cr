@@ -61,9 +61,12 @@ post "/collect" do |env|
   # A final collection can follow a complete run with automatic GC.
   collect = force_gc || env.request.query == "gc=1"
   GC.collect if collect
+  cpu = Process.times
   gc = GC.stats
   # Exclude this HTTP/1.1 control request.
   snapshot = {
+    cpuSeconds:    cpu.utime + cpu.stime,
+    collections:   GC.prof_stats.gc_no,
     forcedGC:      collect,
     connections:   server.active_connections - 1,
     sessions:      server.active_sessions,
