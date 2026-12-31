@@ -122,6 +122,11 @@ describe Kemal::HTTP2::Response do
     output.fields.should eq([{":status", "200"}, {"x-late", "yes"}, {"content-length", "3"}])
     output.final.should be_true
     stream.queue_output(output) { fail "Unexpected resume" }
+    # The peer can hold its window at zero before the first provider call.
+    output.fields.not_nil!.should be_empty
+    pending = stream.pending.not_nil!
+    pending.fields.should be_nil
+    pending.bytes.to_unsafe.should eq(output.bytes.to_unsafe)
     buffer = Bytes.new(3)
     flags = 0_u32
     stream.provide(buffer.to_unsafe, 2, pointerof(flags)).should eq(2)
@@ -139,6 +144,7 @@ describe Kemal::HTTP2::Response do
     when timeout(1.second)
       fail "Buffered close did not finish"
     end
+    response.headers["X-Late"].should eq("yes")
     events.close
     events.receive?.should be_nil
   end
