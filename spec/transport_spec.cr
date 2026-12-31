@@ -116,6 +116,30 @@ private def check_fragmented_input(server, cert)
   first.should eq(42_u8)
 end
 
+private def check_orderly_close(server, cert)
+  payload = "last TLS record".to_slice
+  {true, false}.each do |report_eof|
+    first = with_transport(server, cert, "h2", true, payload) do |socket, raw|
+      transport = Kemal::HTTP2::Transport.new(socket)
+      # Let the client close, then deliver DATA and close_notify together.
+      socket.write_byte(42_u8)
+      socket.flush
+      encrypted = raw.gets_to_end.to_slice.dup
+      input = Kemal::HTTP2::SocketInput.new(encrypted, encrypted.size)
+      received = IO::Memory.new
+      if report_eof
+        transport.receive?(input) { |bytes| received.write(bytes) }.should be_false
+      else
+        expect_raises(IO::EOFError) do
+          transport.receive(input) { |bytes| received.write(bytes) }
+        end
+      end
+      received.to_slice.should eq(payload)
+    end
+    first.should eq(42_u8)
+  end
+end
+
 private def check_buffers(server, cert, protocol, buffered)
   first = with_transport(server, cert, protocol, buffered) do |socket, raw, original|
     if protocol == "h2"
@@ -189,7 +213,7 @@ private class ReadSession < Kemal::HTTP2::Session
         large_reads += 1 if capacity == 16_384
         capacity = 16_384 if input.size == capacity
         buffers[input.buffer.size] << input.buffer.to_unsafe.address
-        receive_input(input) { |bytes| received.write(bytes) }
+        receive_input(input) { |bytes| received.write(bytes) }.should be_true
       when timeout(3.seconds)
         fail "Reader did not recover a socket buffer"
       end
@@ -287,6 +311,7 @@ describe Kemal::HTTP2::Transport do
         Kemal::HTTP2::Transport.configure(server)
         check_timeouts(server, cert.path)
         check_fragmented_input(server, cert.path)
+        check_orderly_close(server, cert.path)
         check_socket_reuse(server, cert.path)
         with_transport(server, cert.path, "h2", true) do |socket|
           listener = Kemal::HTTP2::Server.new(HTTP::ErrorHandler.new)

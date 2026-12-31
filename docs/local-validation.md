@@ -560,6 +560,110 @@ returned to seven.
 
 ## Sustained connections
 
+### Small responses and connection shutdown
+
+We compared `f8db915` and `42f072c` on macOS arm64 with Crystal 1.22.3
+in release mode, Node 26.15.1 and libnghttp2 1.72.0. When several
+streams are open, the session can share a TLS flush across up to eight
+consecutive buffered closes of at most 128 body bytes. This size matches
+the first output buffer stage. The session still serializes each response
+and acknowledges copied bytes before moving to the next event. It never
+waits for more work to fill the batch. A nonblocking poll stops at a
+different event, shutdown or the session's next deadline.
+
+#### Loopback traffic
+
+Use the [local benchmark](../README.md#local-benchmarks) with
+`H2_ONLY=1 RESOURCES=1 DELAY_MS=0 TRIALS=3 RELEASE=1` and set `WORKERS`,
+`H2_SESSIONS`, `CONCURRENCY`, `REQUESTS` and `ECHO_BYTES` per row.
+For example, the eight-session GET with one worker used this command.
+
+```sh
+H2_ONLY=1 RESOURCES=1 DELAY_MS=0 TRIALS=3 RELEASE=1 WORKERS=1 \
+  H2_SESSIONS=8 CONCURRENCY=64 REQUESTS=80000 ECHO_BYTES=0 \
+  script/local-server bench/server.cr node bench/client.mjs
+```
+
+Results are medians of six trials per build. We ran the updated build,
+baseline twice and updated build again with one worker, reversing that
+order for four workers. Each launch used a fresh server. The comparison
+overlapped a separate quiet-connection test. The 128 KiB echo adds one
+byte to cross the buffer boundary.
+
+| Workload | Workers | Sessions | Concurrency | Requests | Requests/s | p99 (ms) | CPU (µs/request) | Allocated (B/request) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| GET | 1 | 8 | 64 | 80,000 | 74,862 → 98,790.50 | 1.88 → 1.47 | 11.59 → 8.91 | 5,189 → 4,754 |
+| GET | 1 | 1 | 64 | 80,000 | 101,326.50 → 108,384.50 | 1.33 → 1.24 | 7.40 → 8.92 | 4,899 → 4,716 |
+| GET | 1 | 1 | 1 | 16,000 | 21,148 → 20,522 | 0.09 → 0.09 | 25.46 → 24.62 | 5,776.50 → 5,776 |
+| 16 KiB echo | 1 | 8 | 32 | 24,000 | 29,297 → 29,062.50 | 2.09 → 2.20 | 36.70 → 36.72 | 8,535.50 → 8,367.50 |
+| 128 KiB + 1 byte echo | 1 | 8 | 32 | 5,000 | 5,666 → 5,553 | 8.61 → 8.12 | 186.62 → 192.04 | 23,528.50 → 23,601.50 |
+| GET | 4 | 8 | 64 | 80,000 | 74,802 → 98,529.50 | 1.74 → 1.60 | 12.12 → 8.85 | 5,180.50 → 4,754 |
+| GET | 4 | 1 | 64 | 80,000 | 98,864.50 → 115,849.50 | 1.29 → 1.19 | 8.34 → 7.35 | 4,900 → 4,714.50 |
+
+At eight sessions and concurrency 64 the GET rate rose about 32% with
+both worker settings. To check the mechanism, separate diagnostic
+builds counted nonempty calls to
+`OpenSSL::SSL::Socket::Server#unbuffered_write` before calling `super`.
+Across three one-worker trials of 30,000 GETs each, the count including
+the metrics response fell from 30,001 to 3,753 for eight sessions and
+to 3,751 for one session at concurrency 64. Serial GETs stayed at 30,001.
+These counts measure calls into TLS. TCP packet counts may differ.
+
+The change targets concurrent small replies. In an earlier comparison
+during compilation and tests, 16 KiB echo throughput fell from 29,473
+to 26,316 requests/s and p99 rose from 2.26 to 2.65 ms. The longer
+repeat above after compilation showed a 0.8% throughput loss and a
+0.11 ms increase in p99. The larger echo lost 2% throughput. Serial
+GET throughput fell 3% in the table above. None of these workloads
+benefits directly from coalescing.
+
+Single-session CPU at concurrency 64 also varied. One updated launch
+used 10.35–11.09 µs/request, raising the six-trial median above baseline.
+We repeated that workload on one worker after the other checks finished.
+Four launches per build with three trials each gave median CPU of
+7.83 → 7.02 µs/request, throughput of 100,082 → 112,869 requests/s
+and p99 of 1.30 → 1.20 ms. Serial GETs with 12,000 requests per trial
+gave 20,131 → 20,268 requests/s. The cause of the earlier CPU spike
+remains undetermined.
+
+#### Cost of closing 1,000 sessions
+
+On a clean TLS close the owner consumes any last plaintext and exits
+without constructing an EOF exception. The reader also checks for
+closed channels on its way out. Transport failures still propagate.
+The original raising `Transport#receive` methods remain available.
+
+We used `FORCE_GC=0 RELEASE=1` with `bench/mixed.cr` and `bench/quiet.mjs`.
+Each session completed a GET, a 32 KiB upload and a final GET. We used
+`QUIET_SECONDS=11` with one worker to allow the socket buffers to shrink,
+then `QUIET_SECONDS=1` with four workers to close with both slots still
+available. The allocation and process CPU deltas span `resumed` to
+`drained`, including the control requests and collection. For the last
+RSS sample we waited another three seconds after `drained` and called
+`sampleProcess(false)` without sending another request. For example,
+append these lines after the drain assertion inside the client's try block.
+
+```js
+await sleep(3000);
+console.log(JSON.stringify({ phase: "idle", ...await sampleProcess(false) }));
+```
+
+The table reports medians. The one-worker launches used updated,
+baseline, baseline, updated order. Four-worker launches used baseline,
+updated, updated, baseline, baseline, updated order.
+
+| Workers | Pause | Runs per build | Allocated at close (KiB) | CPU at close (ms) | RSS at drain (KiB) | RSS after 3 s (KiB) | Estimated heap at drain (KiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 11 s | 2 | 2,025 → 739.50 | 99.90 → 27.96 | 240,744 → 219,888 | 208,184 → 197,744 | 14,498 → 14,384 |
+| 4 | 1 s | 3 | 1,261 → 813 | 58.77 → 33.17 | 238,896 → 229,696 | 210,384 → 205,088 | 14,428 → 14,508 |
+
+Every launch closed 3,000 streams and returned to zero sessions and
+handlers with only the listening socket open. The four-worker shutdown
+used 36% fewer allocated bytes and 44% less process CPU. Estimated heap
+use after collection was similar. RSS after three seconds varied across
+launches, with overlapping ranges. These measurements do not establish
+a sustained reduction in resident memory.
+
 ### Quiet HTTP/2 connections
 
 The [quiet connection benchmark](../README.md#local-benchmarks) uses the

@@ -45,8 +45,7 @@ module Kemal::HTTP2
 
         select
         when event = @events.receive
-          break if event.is_a?(SocketEOF)
-          handle(event)
+          break unless handle_ready(event, tick)
         when @abort.receive?
           break
         when stop.receive?
@@ -72,13 +71,43 @@ module Kemal::HTTP2
       LibKemalH2.free(@native) unless @native.null?
     end
 
+    private def small_response?(event) : Bool
+      event.is_a?(Output) && event.final && !event.fields.nil? && event.bytes.size <= 128
+    end
+
+    # Share one TLS flush across at most eight ready buffered responses.
+    # Serialize each first so DATA copies, acknowledgements and stream
+    # closures keep their order. Never wait for another response.
+    private def handle_ready(event : Event, tick : Instant) : Bool
+      if @streams.size > 1 && small_response?(event) && !@draining
+        7.times do
+          return false unless handle(event)
+          write_frames
+          return true if @streams.empty? || @abort.closed? || @stop.closed?
+          return true if Kemal::HTTP2.now >= tick || LibKemalH2.want_read(@native) == 0
+          select
+          when ready = @events.receive
+            event = ready
+          else
+            return true
+          end
+          unless small_response?(event)
+            # Publish earlier responses before input, EOF or an explicit flush.
+            @socket.flush
+            break
+          end
+        end
+      end
+      handle(event)
+    end
+
     private def read_socket(raw = @transport.raw, keep_large = 10.seconds)
       # Keep a single buffer for short exchanges. After a full read,
       # let the reader fill a second buffer while the session works.
       large_until = nil
       @read_buffers.send(Bytes.empty)
       loop do
-        buffer = @read_buffers.receive
+        break unless buffer = @read_buffers.receive?
         capacity = large_until ? 16_384 : 4096
         buffer = Bytes.new(capacity) unless buffer.size == capacity
         n = raw.read(buffer)
@@ -91,30 +120,34 @@ module Kemal::HTTP2
           # Traffic has returned to short reads. Retire one of the two
           # slots only once the session has finished using it. The next
           # iteration waits for the other before switching back to 4 KiB.
-          @read_buffers.receive
+          break unless @read_buffers.receive?
           large_until = nil
         end
       end
     rescue IO::Error | Channel::ClosedError
     ensure
       begin
-        @events.send(SocketEOF.new)
+        @events.send(SocketEOF.new) unless @events.closed?
       rescue Channel::ClosedError
       end
     end
 
-    private def receive_input(event : SocketInput, &)
-      @transport.receive(event) { |bytes| yield bytes }
+    private def receive_input(event : SocketInput, &) : Bool
+      return false unless @transport.receive?(event) { |bytes| yield bytes }
       # All borrowed plaintext has been consumed or copied by now.
       # Returning the slot taken by this event always has room.
       @read_buffers.send(event.buffer)
+      true
     end
 
-    private def handle(event)
+    # Both TCP EOF and TLS close_notify end the owner loop before a flush.
+    private def handle(event) : Bool
       case event
+      when SocketEOF
+        return false
       when SocketInput
         now = Kemal::HTTP2.now
-        receive_input(event) do |bytes|
+        return receive_input(event) do |bytes|
           @input.feed(bytes) do |part, payload_size|
             next if payload_size && handled_control?(part, payload_size)
             if (id = @fragment_id) && (stream = @streams[id]?)
@@ -127,17 +160,18 @@ module Kemal::HTTP2
           end
         end
       when Headers
-        return unless stream = @streams[event.id]?
+        return true unless stream = @streams[event.id]?
         stream.progress = Kemal::HTTP2.now
         respond(event)
       when Output
         queue_output(event)
       when Consumed
-        return unless @streams.has_key?(event.id)
+        return true unless @streams.has_key?(event.id)
         check LibKemalH2.consume_stream(@native, event.id, event.size)
       when Reset
         reset(event.id, event.code) if @streams.has_key?(event.id)
       end
+      true
     end
   end
 end
