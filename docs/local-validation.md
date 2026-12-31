@@ -560,6 +560,112 @@ returned to seven.
 
 ## Sustained connections
 
+### Stream size and GET response allocations
+
+We compared `784d7d8` and `47854be` on macOS arm64 with Crystal
+1.22.3 in release mode, Node 26.15.1 and libnghttp2 1.72.0.
+`instance_sizeof(Kemal::HTTP2::Stream)` fell from 184 to 160 bytes
+on this build. The session now keeps the upload count and the flag
+for queued output separately and groups small fields together.
+
+The response initializes its HTTP/2 output directly. While building
+header blocks it iterates single values without allocating a one-element
+array and reuses common lowercase names and the 200 status string.
+Both optimizations depend on Crystal internals in
+`src/http2/compat/response.cr`. Check initialization, reset and repeated
+fields when upgrading Crystal.
+
+In separate one-worker builds, an eight-session GET at concurrency 64
+allocated 4,770 B/request on the baseline, 4,754 with just the stream
+change, 4,626 with just response initialization and 4,498 with just the
+field changes. These are six-trial medians at 60,000 requests per trial.
+The object size and the allocation delta differ because allocation
+counters include allocator rounding and the rest of the request.
+
+The table below compares the baseline with all three changes together.
+Each workload used two fresh servers per build, with three warmed trials
+per launch. With one worker the order was baseline, updated, updated,
+baseline. Four workers used the reverse order. Each cell shows the
+median of six trials per build. The client checked each response.
+
+```sh
+H2_ONLY=1 RESOURCES=1 DELAY_MS=0 TRIALS=3 RELEASE=1 WORKERS=1 \
+  H2_SESSIONS=8 CONCURRENCY=64 REQUESTS=80000 \
+  script/local-server bench/server.cr node bench/client.mjs
+```
+
+Set `ECHO_BYTES` or `UPLOAD_BYTES` to the payload size for the POST rows.
+Throughput and latency include the loopback client and TLS. CPU and
+allocation are server process deltas. Allocation measures churn and
+does not predict retained memory.
+
+| Workload | Workers | Sessions | Concurrency | Requests | Requests/s | p99 (ms) | CPU (µs/request) | Allocated (B/request) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| GET | 1 | 8 | 64 | 80,000 | 96,842 → 100,180 | 1.64 → 1.57 | 8.15 → 8.10 | 4,770 → 4,338 |
+| GET | 1 | 1 | 64 | 80,000 | 109,542 → 112,483.50 | 1.31 → 1.31 | 7.02 → 6.62 | 4,731 → 4,299 |
+| GET | 1 | 1 | 1 | 16,000 | 21,477 → 22,282.50 | 0.08 → 0.09 | 24.69 → 23.79 | 5,793 → 5,360 |
+| 16 KiB echo | 1 | 8 | 32 | 8,000 | 27,964 → 28,555.50 | 2.34 → 2.30 | 37.93 → 39.98 | 8,810 → 8,296.50 |
+| 128 KiB + 1 byte echo | 1 | 8 | 32 | 3,000 | 5,661.50 → 5,690 | 9.40 → 8.44 | 178.14 → 184.93 | 22,301 → 21,678 |
+| 1 MiB upload | 1 | 8 | 16 | 768 | 1,843.50 → 1,775 | 11.91 → 12.26 | 572.91 → 591.71 | 73,499.50 → 74,699.50 |
+| 128 KiB + 1 byte upload | 1 | 8 | 32 | 4,000 | 13,053 → 12,325.50 | 4.01 → 7.39 | 83.79 → 79.06 | 14,501 → 13,931 |
+| GET | 4 | 8 | 64 | 80,000 | 98,665.50 → 95,438.50 | 1.55 → 1.78 | 9.40 → 8.44 | 4,770 → 4,338 |
+| GET | 4 | 1 | 64 | 80,000 | 112,420.50 → 110,092.50 | 1.23 → 1.22 | 7.57 → 7.33 | 4,731.50 → 4,299.50 |
+| GET | 4 | 1 | 1 | 16,000 | 21,853 → 21,854.50 | 0.09 → 0.09 | 25.17 → 24.82 | 5,793.50 → 5,360 |
+| 16 KiB echo | 4 | 8 | 32 | 8,000 | 28,733 → 28,836 | 2.15 → 2.22 | 38.02 → 38.70 | 8,575.50 → 8,104.50 |
+| 128 KiB + 1 byte echo | 4 | 8 | 32 | 3,000 | 6,022 → 5,837 | 8.97 → 7.84 | 180.23 → 185.16 | 22,524.50 → 22,343.50 |
+| 1 MiB upload | 4 | 8 | 16 | 768 | 1,954 → 1,917 | 11.34 → 11.08 | 531.30 → 547.37 | 74,510.50 → 73,508.50 |
+| 128 KiB + 1 byte upload | 4 | 8 | 32 | 4,000 | 14,170.50 → 13,532.50 | 3.83 → 3.96 | 75.33 → 80.40 | 14,533.50 → 14,017.50 |
+
+Concurrent GET allocation fell by 432 bytes per request (about 9%) at
+both worker counts. Short-run throughput varied. At eight sessions GET
+throughput rose 3.4% with one worker and fell 3.3% with four. The
+one-worker p99 for 128 KiB + 1 byte uploads rose from 4.01 to 7.39 ms.
+Three of the six updated trials exceeded 10 ms.
+
+We repeated the eight-session GET and upload measurements with longer
+trials, reversing the build order at each worker count. This second
+comparison used the same binaries and six trials per build.
+
+| Workload | Workers | Concurrency | Requests | Requests/s | p99 (ms) | CPU (µs/request) | Allocated (B/request) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| GET | 1 | 64 | 200,000 | 92,173 → 81,351.50 | 1.91 → 2.21 | 9.45 → 8.48 | 4,770 → 4,338 |
+| 1 MiB upload | 1 | 16 | 2,048 | 1,602 → 1,642.50 | 14.54 → 14.80 | 626.34 → 612.57 | 77,923 → 76,617 |
+| 128 KiB + 1 byte upload | 1 | 32 | 16,000 | 10,948.50 → 13,036.50 | 7.35 → 3.97 | 89.21 → 81.13 | 14,541 → 14,008.50 |
+| GET | 4 | 64 | 200,000 | 91,707.50 → 101,485 | 1.93 → 1.44 | 9.56 → 9.15 | 4,770.50 → 4,338 |
+| 1 MiB upload | 4 | 16 | 2,048 | 1,875 → 1,733.50 | 11.59 → 14.16 | 562.53 → 601.92 | 74,284 → 73,736 |
+| 128 KiB + 1 byte upload | 4 | 32 | 16,000 | 13,847 → 13,363.50 | 3.82 → 3.96 | 76.36 → 76.09 | 14,397 → 13,924.50 |
+
+The longer one-worker run showed wide variation even within each
+build. Baseline 1 MiB uploads ranged from 454 to 1,811 requests/s
+and the updated build ranged from 403 to 1,886. The higher one-worker
+p99 on 128 KiB + 1 byte uploads did not repeat. The one-worker GET
+rate fell from 92,173 to 81,351.50 requests/s despite lower server CPU
+time per request. These runs support a reduction in GET allocation.
+They do not establish a consistent end-to-end speedup.
+
+As a final check we alternated fresh servers after every warmed trial,
+reversing the starting build after each pair. Across six 100,000-request
+GET trials per build at eight sessions and concurrency 64, allocation
+fell from 4,772 to 4,340 bytes per request with both worker counts.
+With one worker the median rate fell from 71,844.50 to 69,808.50
+requests/s and CPU time fell from 9.94 to 9.61 µs/request. With four
+workers the rate fell from 72,545 to 68,687.50 requests/s and CPU time
+fell from 10.20 to 9.78 µs/request.
+
+The four-worker 1 MiB upload lost 7.5% throughput in the longer trials
+above. Alternating fresh servers at 2,048 uploads per trial with the
+same worker count, sessions and concurrency gave 1,408.50 → 1,448.50
+requests/s and 18.04 → 17.39 ms p99. The direction changed between
+runs. Recheck upload latency on the deployment host.
+
+A separate mixed check with four workers, three rounds of 1,000 TLS
+sessions and session tracking closed 9,021 streams. Active handlers and
+sessions returned to zero on each drain. After the first drain, 134
+tracked sessions remained live. The second and third drains had none.
+This used the [mixed benchmark](../README.md#local-benchmarks) with
+`WORKERS=4 ROUNDS=3 SETTLE_SECONDS=5 TRACK_SESSIONS=1 RELEASE=1` and
+its default forced collections.
+
 ### Upload flow control
 
 We compared `a84f3c5` (the adapter from `5ad023a` with the new benchmark)

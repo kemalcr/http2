@@ -27,10 +27,18 @@ module Kemal::HTTP2
       super
     end
 
-    private def install_body(pool)
+    # Match HTTP::Server::Response's initial state and install the HTTP/2
+    # body directly. The default HTTP/1 output would be discarded unused.
+    def initialize(@stream : Stream, @head : Bool, pool : BufferPool? = nil)
+      @io = IO::Memory.new(0)
+      @version = "HTTP/2.0"
+      @headers = HTTP::Headers.new
+      @status = HTTP::Status::OK
+      @wrote_headers = false
       body = Body.new(@io, @stream, @head, pool)
+      @original_output = body
+      @output = body
       body.response = self
-      @output = @original_output = body
     end
 
     private def body_output : Body
@@ -45,6 +53,14 @@ module Kemal::HTTP2
         return true if io.same?(@encoded_output)
       {% end %}
       io.is_a?(IO::MultiWriter) && io.@writers.any? { |writer| forwards_to_adapter?(writer) }
+    end
+
+    # HTTP::Headers#each wraps every single value in a new Array. Use a
+    # one-element tuple for those fields and retain repeated values in order.
+    private def each_response_field(headers : HTTP::Headers, &)
+      headers.@hash.each do |key, value|
+        yield key.name, value.is_a?(String) ? {value} : value
+      end
     end
 
     private def mark_headers_written

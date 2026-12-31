@@ -16,11 +16,6 @@ module Kemal::HTTP2
 
     private CONNECTION_FIELDS = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te"}
 
-    def initialize(@stream : Stream, @head : Bool, pool : BufferPool? = nil)
-      super(IO::Memory.new(0), "HTTP/2.0")
-      install_body(pool)
-    end
-
     # HTTP/1.1 reuses a response for the next request. This response
     # stays bound to one stream, which can have only one final status.
     def reset : Nil
@@ -106,7 +101,7 @@ module Kemal::HTTP2
       headers.delete("Content-Range") unless status_code.in?(206, 416)
       # Only 200 through 599 can be final responses.
       fields = if (200..599).includes?(status_code)
-                 fields_for(status_code.to_s, headers)
+                 fields_for(status_code == 200 ? "200" : status_code.to_s, headers)
                else
                  invalid_response("status #{status_code}")
                end
@@ -132,8 +127,15 @@ module Kemal::HTTP2
       fields = Array(Tuple(String, String)).new(6)
       fields << {":status", code}
       nominated = headers["Connection"]?.try &.downcase.split(',').map(&.strip)
-      headers.each do |name, values|
-        name = name.downcase
+      each_response_field(headers) do |name, values|
+        # Reuse the lowercase spellings of Kemal's default response fields.
+        name = case name
+               when "Content-Type"   then "content-type"
+               when "Content-Length" then "content-length"
+               when "Date"           then "date"
+               when "X-Powered-By"   then "x-powered-by"
+               else                       name.downcase
+               end
         next if name.starts_with?(':') || CONNECTION_FIELDS.includes?(name)
         next if nominated.try &.includes?(name)
         if name == "content-length"

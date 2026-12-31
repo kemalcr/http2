@@ -69,6 +69,12 @@ describe Kemal::HTTP2::Stream do
     copy.record_upload_credit(32_768).should be_false
     copy.queue_output(Kemal::HTTP2::Output.new(3, Bytes[1], false)) { fail "Unexpected resume" }
     copy.record_upload_credit(32_768).should be_false
+    flags = 0_u32
+    buffer = Bytes.new(1)
+    copy.provide(buffer.to_unsafe, 1, pointerof(flags)).should eq(1)
+    copy.pending.should be_nil
+    # Clearing pending output must not re-enable window growth.
+    copy.record_upload_credit(32_768).should be_false
   end
 
   it "acknowledges buffered output only after copying the last byte" do

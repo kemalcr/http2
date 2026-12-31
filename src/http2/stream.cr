@@ -15,17 +15,23 @@ module Kemal::HTTP2
     property scheme = ""
     property authority : String?
     @field_bytes = 0_i64
-    getter dispatch_state = DispatchState::Pending
-    # Stays set when a started stream is rejected later.
-    getter? dispatched = false
     property input : Input?
-    property received_end = false
-    property deferred = false
     property pending : Output?
     property progress = Kemal::HTTP2.now
     @sent = Channel(Nil).new(1)
+
+    # Keep the counters and flags together to avoid padding every stream.
+    @upload_credit = 0
+    getter dispatch_state = DispatchState::Pending
+    # Stays set when a started stream is rejected later.
+    getter? dispatched = false
+    property received_end = false
+    property deferred = false
+    @output_started = false
     @reset_queued = false
-    @upload_credit : Int32? = 0
+    # Published once before the final HEADERS event. The handler can still
+    # read the request after flushing a response that cannot carry DATA.
+    getter? keep_input = false
 
     def initialize(@id, @events : Channel(Event))
     end
@@ -87,10 +93,6 @@ module Kemal::HTTP2
       0
     end
 
-    # Published once before the final HEADERS event. The handler can still
-    # read the request after flushing a response that cannot carry DATA.
-    getter? keep_input = false
-
     def submit(fields, final, *, interim = false, keep_input = false)
       check_open
       @keep_input = true if final && keep_input && @input
@@ -132,17 +134,15 @@ module Kemal::HTTP2
     # Track at most the first window of reads before response DATA.
     # The session fiber owns both this counter and queue_output.
     def record_upload_credit(size : Int32) : Bool
-      return false if @received_end
-      return false unless previous = @upload_credit
-      total = Math.min(previous + size, Input::WINDOW)
-      @upload_credit = total
-      total == Input::WINDOW
+      return false if @received_end || @output_started
+      @upload_credit = Math.min(@upload_credit + size, Input::WINDOW)
+      @upload_credit == Input::WINDOW
     end
 
     # The provider only needs a wakeup if it previously asked for data.
     # Install the slice first so a resumed read can consume it immediately.
     def queue_output(chunk : Output, &) : Nil
-      @upload_credit = nil
+      @output_started = true
       # libnghttp2 has copied the fields. A copy of the event can stay
       # on the writer's stack while DATA waits for window credit.
       chunk.fields.try &.clear

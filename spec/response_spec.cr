@@ -11,6 +11,29 @@ private def next_response_event(events)
 end
 
 describe Kemal::HTTP2::Response do
+  it "starts each response with independent headers and restores its own output on reset" do
+    events = Channel(Kemal::HTTP2::Event).new(2)
+    first = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
+    second = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(3, events), false)
+    original = first.output
+    first.status_code = 202
+    first.headers["X-Draft"] = "draft"
+    first.output = IO::Memory.new
+    second.version.should eq("HTTP/2.0")
+    second.status_code.should eq(200)
+    second.headers.empty?.should be_true
+    second.headers_sent?.should be_false
+    second.output.same?(original).should be_false
+    first.reset
+    first.output.same?(original).should be_true
+    first.status_code.should eq(200)
+    first.headers.empty?.should be_true
+    first.close
+    second.close
+    next_response_event(events).as(Kemal::HTTP2::Headers).id.should eq(1)
+    next_response_event(events).as(Kemal::HTTP2::Headers).id.should eq(3)
+  end
+
   it "releases a large output after the final copy and never after a cancelled copy" do
     {false, true}.each do |cancel|
       events = Channel(Kemal::HTTP2::Event).new(2)
@@ -320,6 +343,28 @@ describe Kemal::HTTP2::Response do
     final.fields.should eq([{":status", "200"}, {"content-length", "0"}])
     final.final.should be_true
     events.receive?.should be_nil
+  end
+
+  it "preserves repeated fields and drops nominated names for hints and final headers" do
+    events = Channel(Kemal::HTTP2::Event).new(2)
+    response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
+    headers = response.headers
+    headers["Connection"] = "X-Powered-By, X-Drop"
+    headers["X-Powered-By"] = "Kemal"
+    headers["x-dRoP"] = "ignored"
+    headers["Content-Type"] = " text/plain\t"
+    headers["Date"] = "Thu, 31 Dec 2026 00:00:00 GMT"
+    headers.add("X-Extra", "one")
+    headers.add("X-Extra", " two ")
+    headers["Content-Length"] = "0"
+    response.early_hints(headers).should be_true
+    response.close
+    common = [{"content-type", "text/plain"}, {"date", "Thu, 31 Dec 2026 00:00:00 GMT"},
+              {"x-extra", "one"}, {"x-extra", "two"}]
+    hint = next_response_event(events).as(Kemal::HTTP2::Headers)
+    hint.fields.should eq([{":status", "103"}] + common)
+    final = next_response_event(events).as(Kemal::HTTP2::Headers)
+    final.fields.should eq([{":status", "200"}] + common + [{"content-length", "0"}])
   end
 
   it "replaces an invalid Content-Length before committing the headers" do
