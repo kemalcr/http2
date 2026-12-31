@@ -560,6 +560,96 @@ returned to seven.
 
 ## Sustained connections
 
+### Quiet HTTP/2 connections
+
+The [quiet connection benchmark](../README.md#local-benchmarks) uses the
+same 1,000 TLS connections before and after a burst. The baseline was
+`a1e28e9` with the same benchmark files. The intermediate build changed
+only the session timer. The last build also lets the reader go back to
+one 4 KiB buffer on a short read after ten seconds without a read of at
+least 4 KiB. Ten seconds keeps two slots available through brief pauses
+without adding a separate timer. A blocked read retains its storage.
+
+These are macOS arm64 loopback results with Crystal 1.22.3 in release
+mode, libnghttp2 1.72.0 and Node 26.15.1. Each column averages two fresh
+one-worker launches with GC diagnostics enabled. Each launch includes
+two 40-second quiet periods, first after a GET on every connection and
+then after a 32 KiB upload on each. The client requests a collection
+before each interval. The deltas include the control requests and the
+listener's own work. Some runs overlapped other local checks.
+
+| Measurement at 1,000 sessions | Baseline | Timer only | Both changes |
+| --- | ---: | ---: | ---: |
+| Allocated during quiet after GET (KiB) | 25,296.5 | 916.5 | 917 |
+| Allocated during quiet after upload (KiB) | 25,316.5 | 923.5 | 918.5 |
+| Automatic collections in each interval | 1 | 0 | 0 |
+| Process CPU during quiet after GET (ms) | 144.9 | 52.5 | 36.2 |
+| Process CPU during quiet after upload (ms) | 134.0 | 52.1 | 41.8 |
+| Allocated for the resumed GET burst and snapshot (KiB) | 5,552 | 5,363.5 | 9,386 |
+| Estimated used heap after resumed GETs and GC (KiB) | 60,030 | 58,272 | 26,192 |
+| RSS after resumed GETs and GC (KiB) | 218,096 | 206,680 | 208,624 |
+| RSS after closing all connections and GC (KiB) | 241,448 | 229,088 | 248,336 |
+
+The timer avoided about 96% of the allocations during quiet periods.
+The slot change adds a new 4 KiB allocation on the return to small reads.
+A later upload can allocate large buffers again. After resumption, the
+heap estimate fell 56% relative to the baseline. After drain the process
+still held about 7 MiB more RSS despite similar heap estimates (14,570
+and 14,470 KiB). Heap estimates use GC heap size minus free bytes. RSS
+also includes native allocations and pages retained by the runtime and OS.
+All six runs closed 3,000 streams apiece and returned to the initial
+descriptor count excluding worker semaphores.
+
+For a throughput check we used `bench/client.mjs` with `H2_ONLY=1`,
+`RESOURCES=1`, `DELAY_MS=0`, eight connections and one worker. The table
+shows medians of three trials per launch in baseline, updated, updated,
+baseline order. GET used 60,000 requests with concurrency 64. Echo used
+16,000 requests with concurrency 32.
+
+| Workload | Requests/s | p99 (ms) | CPU (µs/request) | Allocated (B/request) |
+| --- | ---: | ---: | ---: | ---: |
+| GET | 74,011 → 73,846 | 1.755 → 1.785 | 11.315 → 11.415 | 5,189 → 5,187.5 |
+| 16 KiB echo | 27,806 → 28,106 | 2.315 → 2.230 | 36.775 → 35.920 | 8,850 → 8,895.5 |
+
+These small differences do not establish a throughput improvement.
+
+#### Five minutes of periodic traffic
+
+One four-worker run per build used 20 GET bursts at 15-second intervals
+on the same 1,000 connections after a 32 KiB upload per connection.
+The two processes ran concurrently on the same machine alongside other
+checks. Allocation, CPU and collection deltas span the end of the first
+upload through the last GET, including 20,000 GETs and control requests.
+The `resumed` snapshot then requested GC. Another 1,000 uploads verified
+regrowth before drain. Both servers closed 22,000 streams and returned
+to zero sessions and handlers.
+
+| Measurement | Baseline | Both changes |
+| --- | ---: | ---: |
+| Allocated (KiB) | 298,391 | 119,338 |
+| Process CPU (s) | 1.712 | 0.907 |
+| Automatic collections | 48 | 26 |
+| Total stop-the-world marking time (ms) | 301.90 | 151.62 |
+| Median marking time per collection (ms) | 4.59 | 4.91 |
+| Longest marking time (ms) | 18.38 | 14.66 |
+| RSS at the last GET (KiB) | 212,992 | 179,312 |
+| Estimated used heap at resumed snapshot (KiB) | 57,576 | 25,536 |
+| RSS at drain (KiB) | 223,344 | 230,560 |
+
+We matched the collection numbers at the two endpoints to Boehm's
+`World-stopped marking` lines with `GC_PRINT_STATS=1` in the server log.
+These times cover the marking phase only. They exclude the explicit
+collections after the last GET. Total marking time fell by about half,
+while the median per collection rose by 0.32 ms. The standard deviation
+across marking times fell from 3.94 to 2.43 ms. One paired run cannot
+establish a bound on individual pauses or request latency.
+
+In a separate four-worker check, 96 sessions each paused an upload for
+10.7 seconds three times, with short reads and sibling GETs before
+resumption or cancellation. We verified 192 completed uploads and 576
+sibling GETs across 96 cancellations. Kemal logged stream closures
+during cancellation. The server stopped cleanly.
+
 ### Initial macOS run at `8f845d5`
 
 The macOS release build ran for 300 seconds with four workers, two

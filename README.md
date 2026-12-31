@@ -181,9 +181,12 @@ Recent libnghttp2 versions also limit malformed messages on their own, by
 default to 1,000 plus 33 per second in 1.68 and 10,000 plus 330 per second
 in 1.72.
 
-Timeouts must be positive. The session checks inactivity once per second.
-The listener checks the total time for TLS negotiation and HTTP/1.1 request
-heads at the same interval, so a peer sending one byte at a time can't hold
+Timeouts must be positive. HTTP/2 sessions schedule the next check using
+the remaining time for idle, stream and header deadlines. Checks have
+one-second resolution. With the defaults a quiet session waits up to
+30 seconds between checks. Incoming events and shutdown still wake it.
+The listener checks TLS negotiation and HTTP/1.1 request heads at least
+once per second, so a peer sending one byte at a time can't hold
 a connection slot indefinitely. With `fallback_timeout: nil` there is no
 limit on slow HTTP/1.1 request heads.
 Payload fragments of a DATA frame or header block count as progress on
@@ -238,6 +241,9 @@ the encrypted bytes, the session reuses that read buffer for plaintext.
 Short exchanges reuse one 4 KiB buffer. After growth, the reader can
 fill a second buffer while the session processes the first. The reader
 waits when both are in use, limiting read storage to 32 KiB per connection.
+After ten seconds without a read of at least 4 KiB, the next short read
+returns the connection to a single 4 KiB buffer. A completely quiet
+socket keeps its buffers until traffic resumes or the connection closes.
 The TLS wrapper batches small HTTP/2 writes in at most 4 KiB. The stream
 upload window is unchanged.
 
@@ -563,6 +569,28 @@ the order of the latency percentiles in each histogram.
 The GET includes the simulated delay (2 ms by default). Uploads echo
 131,073 bytes. The client waits for responses before sending more work,
 so request rate can drop when latency rises.
+
+To measure quiet connections, allow at least 1,024 open files per process.
+The first command keeps 1,000 TLS sessions open across GETs, 32 KiB uploads
+and another GET. Compare the `get` and `upload` snapshots with their
+respective `-quiet` snapshots 40 seconds later. The client requests GC
+before each quiet interval and after the final GET. Compare deltas in
+`allocatedKiB`, `cpuSeconds` and `collections` within each interval.
+
+```sh
+FORCE_GC=0 RELEASE=1 script/local-server bench/mixed.cr node bench/quiet.mjs
+
+WORKERS=4 FORCE_GC=0 RELEASE=1 QUIET_SECONDS=15 RECOVERY_ROUNDS=20 \
+  script/local-server bench/mixed.cr node bench/quiet.mjs
+```
+
+The second command starts with one upload per connection and sends a GET
+on each connection every 15 seconds for 20 rounds with automatic GC.
+After collecting at `resumed`, it repeats the upload and collects again
+at `regrown`. Both modes verify payloads and check that streams, sessions,
+handlers and descriptors drain. Use `H2_SESSIONS` to reduce the count and
+`QUIET_SECONDS` to set the pause from 1 to 50 seconds. See the
+[quiet connection results](docs/local-validation.md#quiet-http2-connections).
 
 For the mixed workload, allow at least 1,024 open files per process
 and enough free loopback ports for 1,000 concurrent TLS connections.

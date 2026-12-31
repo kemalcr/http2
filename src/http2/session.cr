@@ -33,13 +33,10 @@ module Kemal::HTTP2
       setup
       spawn read_socket
       flush
-      tick = Kemal::HTTP2.now + 1.second
+      tick = @activity + check_interval
       stop = @stop
       loop do
-        if Kemal::HTTP2.now >= tick
-          expire
-          tick = Kemal::HTTP2.now + 1.second
-        end
+        tick = expire if Kemal::HTTP2.now >= tick
         if @draining && @streams.empty?
           finish_peer_drain if @peer_goaway
           break
@@ -75,21 +72,27 @@ module Kemal::HTTP2
       LibKemalH2.free(@native) unless @native.null?
     end
 
-    private def read_socket
-      raw = @transport.raw
+    private def read_socket(raw = @transport.raw, keep_large = 10.seconds)
       # Keep a single buffer for short exchanges. After a full read,
       # let the reader fill a second buffer while the session works.
-      capacity = 4096
+      large_until = nil
       @read_buffers.send(Bytes.empty)
       loop do
         buffer = @read_buffers.receive
-        buffer = Bytes.new(capacity) if buffer.size < capacity
+        capacity = large_until ? 16_384 : 4096
+        buffer = Bytes.new(capacity) unless buffer.size == capacity
         n = raw.read(buffer)
         break if n == 0
         @events.send(SocketInput.new(buffer, n))
-        if n == capacity && capacity == 4096
-          capacity = 16_384
-          @read_buffers.send(Bytes.empty)
+        if n >= 4096
+          @read_buffers.send(Bytes.empty) unless large_until
+          large_until = Kemal::HTTP2.now + keep_large
+        elsif large_until && Kemal::HTTP2.now >= large_until
+          # Traffic has returned to short reads. Retire one of the two
+          # slots only once the session has finished using it. The next
+          # iteration waits for the other before switching back to 4 KiB.
+          @read_buffers.receive
+          large_until = nil
         end
       end
     rescue IO::Error | Channel::ClosedError
