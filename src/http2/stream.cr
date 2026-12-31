@@ -94,10 +94,10 @@ module Kemal::HTTP2
 
     # Retain the caller's slice only until libnghttp2 has copied it. A reset
     # closes the acknowledgement channel even if the peer's window is zero.
-    def write(bytes : Bytes, final : Bool)
+    def write(bytes : Bytes, final : Bool, fields = nil)
       check_open
       return if bytes.empty? && !final
-      enqueue(Output.new(@id, bytes, final))
+      enqueue(Output.new(@id, bytes, final, fields))
       @sent.receive unless bytes.empty?
     rescue Channel::ClosedError
       raise StreamClosed.new("HTTP/2 stream closed")

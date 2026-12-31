@@ -107,6 +107,42 @@ describe Kemal::HTTP2::Response do
     events.receive?.should be_nil
   end
 
+  it "publishes a buffered response in one event and waits for the last byte" do
+    events = Channel(Kemal::HTTP2::Event).new(1)
+    stream = Kemal::HTTP2::Stream.new(1, events)
+    response = Kemal::HTTP2::Response.new(stream, false)
+    response.print "abc"
+    response.headers["X-Late"] = "yes"
+    closed = Channel(Nil).new(1)
+    spawn do
+      response.close
+      closed.send(nil)
+    end
+    output = events.receive.as(Kemal::HTTP2::Output)
+    output.fields.should eq([{":status", "200"}, {"x-late", "yes"}, {"content-length", "3"}])
+    output.final.should be_true
+    stream.queue_output(output) { fail "Unexpected resume" }
+    buffer = Bytes.new(3)
+    flags = 0_u32
+    stream.provide(buffer.to_unsafe, 2, pointerof(flags)).should eq(2)
+    flags.should eq(0)
+    select
+    when closed.receive
+      fail "Closed before the last byte was copied"
+    else
+    end
+    stream.provide(buffer.to_unsafe + 2, 1, pointerof(flags)).should eq(1)
+    buffer.should eq("abc".to_slice)
+    flags.should eq(LibKemalH2::EOF)
+    select
+    when closed.receive
+    when timeout(1.second)
+      fail "Buffered close did not finish"
+    end
+    events.close
+    events.receive?.should be_nil
+  end
+
   it "cannot reset a committed or closed response for another final status" do
     events = Channel(Kemal::HTTP2::Event).new(4)
     response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)

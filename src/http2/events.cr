@@ -16,9 +16,11 @@ module Kemal::HTTP2
   struct SocketEOF
   end
 
-  # An Output slice is borrowed until acknowledged.
   record Headers, id : Int32, fields : Array(Tuple(String, String)), final : Bool, interim : Bool = false
-  record Output, id : Int32, bytes : Bytes, final : Bool
+
+  # A buffered close can include the response headers. The slice is
+  # borrowed until acknowledged, just like a streaming write.
+  record Output, id : Int32, bytes : Bytes, final : Bool, fields : Array(Tuple(String, String))? = nil
   record Consumed, id : Int32, size : Int32
   record Reset, id : Int32, code : UInt32 = LibKemalH2::INTERNAL_ERROR
   alias Event = SocketInput | Headers | Output | Consumed | Reset | SocketEOF

@@ -111,9 +111,8 @@ module Kemal::HTTP2
                  invalid_response("status #{status_code}")
                end
       fields = invalid_response("header size") unless fits_header_block?(fields)
-      body = body_output
       mark_headers_written
-      @stream.submit(fields, body.bodyless? || body.declared_length == 0, keep_input: !body.ending?)
+      body_output.submit_headers(fields)
     end
 
     private def fits_header_block?(fields) : Bool
@@ -169,13 +168,26 @@ module Kemal::HTTP2
     # Retain stdlib buffering, cookie handling and reset. Only a single
     # response block per stream may be outstanding, even for a large file.
     private class Body < HTTP::Server::Response::Output
-      getter declared_length : Int64?
-      getter? ending = false
+      @declared_length : Int64?
+      @ending = false
       @finished = false
+      @pending_headers : Array(Tuple(String, String))?
       @written = 0_i64
 
       def initialize(io, @stream : Stream, @discard_body : Bool)
         super(io)
+      end
+
+      # When close is about to flush the entire buffered response, send
+      # its headers with the last write. Explicit flushes still publish
+      # headers immediately, even if DATA is blocked by flow control.
+      def submit_headers(fields)
+        final = bodyless? || @declared_length == 0
+        if @ending && !final && @out_count > 0
+          @pending_headers = fields
+        else
+          @stream.submit(fields, final, keep_input: !@ending)
+        end
       end
 
       def flush_headers
@@ -198,7 +210,7 @@ module Kemal::HTTP2
         true
       end
 
-      def bodyless? : Bool
+      private def bodyless? : Bool
         status = response.status
         @discard_body || status.no_content? || status.reset_content? || status.not_modified?
       end
@@ -211,7 +223,9 @@ module Kemal::HTTP2
           raise IO::Error.new("Body exceeds Content-Length") if @written > length
           raise IO::Error.new("Incomplete response") if @ending && @written != length
         end
-        @stream.write(slice, @ending)
+        fields = @pending_headers
+        @pending_headers = nil
+        @stream.write(slice, @ending, fields)
         @finished = @ending
       end
 
