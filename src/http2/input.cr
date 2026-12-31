@@ -3,6 +3,9 @@ module Kemal::HTTP2
   # window bounds this ring. Only delivery to the app returns stream credit.
   class Input < IO
     WINDOW = 65_535
+    # Match the half-window update threshold. Send the whole accumulated
+    # count, including any bytes in the read that crossed the threshold.
+    private CREDIT_THRESHOLD = WINDOW // 2
 
     # :nodoc:
     alias Pool = BufferPool
@@ -113,7 +116,7 @@ module Kemal::HTTP2
             return n
           end
           @credit += n
-          if @credit >= 16_384
+          if @credit >= CREDIT_THRESHOLD
             credit = @credit
             @credit = 0
           end

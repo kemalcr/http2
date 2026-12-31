@@ -217,24 +217,24 @@ describe Kemal::HTTP2::Input do
   it "combines small reads into credit and reports a disconnected session" do
     events = Channel(Kemal::HTTP2::Event).new(1)
     input = Kemal::HTTP2::Input.new(5, events)
-    input.push(Bytes.new(32_768))
-    input.read(Bytes.new(16_383)).should eq(16_383)
+    input.push(Bytes.new(65_535))
+    input.read(Bytes.new(32_766)).should eq(32_766)
     select
     when events.receive
       fail "Stream credit returned below threshold"
     else
     end
     input.read_byte.should eq(0)
-    events.receive.should eq(Kemal::HTTP2::Consumed.new(5, 16_384))
+    events.receive.should eq(Kemal::HTTP2::Consumed.new(5, 32_767))
     events.close
-    expect_raises(IO::Error, "Connection closed") { input.read(Bytes.new(16_384)) }
+    expect_raises(IO::Error, "Connection closed") { input.read(Bytes.new(32_767)) }
   end
 end
 
 private def check_blocked_credit(cancelled)
   events = Channel(Kemal::HTTP2::Event).new
   input = Kemal::HTTP2::Input.new(1, events)
-  data = Bytes.new(16_384, 42_u8)
+  data = Bytes.new(32_767, 42_u8)
   input.push(data)
   output = Bytes.new(data.size)
   result = Channel(Int32 | Exception).new(1)
