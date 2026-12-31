@@ -101,7 +101,7 @@ module Kemal::HTTP2
       headers.delete("Content-Range") unless status_code.in?(206, 416)
       # Only 200 through 599 can be final responses.
       fields = if (200..599).includes?(status_code)
-                 fields_for(status_code.to_s, headers)
+                 fields_for(status_code == 200 ? "200" : status_code.to_s, headers)
                else
                  invalid_response("status #{status_code}")
                end
@@ -127,8 +127,15 @@ module Kemal::HTTP2
       fields = Array(Tuple(String, String)).new(6)
       fields << {":status", code}
       nominated = headers["Connection"]?.try &.downcase.split(',').map(&.strip)
-      headers.each do |name, values|
-        name = name.downcase
+      each_response_field(headers) do |name, values|
+        # Reuse the lowercase spellings of Kemal's default response fields.
+        name = case name
+               when "Content-Type"   then "content-type"
+               when "Content-Length" then "content-length"
+               when "Date"           then "date"
+               when "X-Powered-By"   then "x-powered-by"
+               else                       name.downcase
+               end
         next if name.starts_with?(':') || CONNECTION_FIELDS.includes?(name)
         next if nominated.try &.includes?(name)
         if name == "content-length"

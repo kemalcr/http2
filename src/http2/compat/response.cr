@@ -55,6 +55,14 @@ module Kemal::HTTP2
       io.is_a?(IO::MultiWriter) && io.@writers.any? { |writer| forwards_to_adapter?(writer) }
     end
 
+    # HTTP::Headers#each wraps every single value in a new Array. Use a
+    # one-element tuple for those fields and retain repeated values in order.
+    private def each_response_field(headers : HTTP::Headers, &)
+      headers.@hash.each do |key, value|
+        yield key.name, value.is_a?(String) ? {value} : value
+      end
+    end
+
     private def mark_headers_written
       @wrote_headers = true
     end
