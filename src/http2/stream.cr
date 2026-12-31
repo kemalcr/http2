@@ -65,17 +65,23 @@ module Kemal::HTTP2
         return LibKemalH2::TEMPORAL_CALLBACK_FAILURE
       end
       return 0 if @dispatch_state.started? # Trailers never overwrite request metadata.
-      key = String.new(name)
-      text = String.new(value)
-      case key
-      when ":method"    then @method = text
-      when ":path"      then @path = text
-      when ":scheme"    then @scheme = text
-      when ":authority" then @authority = text
+      # Match borrowed names in place. Copy only bytes that outlive this
+      # callback, reusing literals for the common method and scheme.
+      case name
+      when ":method".to_slice
+        @method = value == "GET".to_slice ? "GET" : String.new(value)
+      when ":path".to_slice
+        @path = String.new(value)
+      when ":scheme".to_slice
+        @scheme = value == "https".to_slice ? "https" : String.new(value)
+      when ":authority".to_slice
+        @authority = String.new(value)
       else
         # HTTP::Headers treats "_" and "-" as the same character. A client
         # could forge a field that a proxy sets or libnghttp2 rejects.
-        @headers.add(key, text) unless key.starts_with?(':') || key.includes?('_')
+        unless name[0]? == ':'.ord || name.includes?('_'.ord.to_u8)
+          @headers.add(String.new(name), String.new(value))
+        end
       end
       0
     end

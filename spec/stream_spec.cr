@@ -242,6 +242,25 @@ describe Kemal::HTTP2::Stream do
     stream.receive_header("a_b".to_slice, Bytes.new(4096), 4096) { }.should eq(LibKemalH2::TEMPORAL_CALLBACK_FAILURE)
   end
 
+  it "keeps request metadata after native header slices are reused" do
+    [{"GET", "https"}, {"PATCH", "HTTPS"}].each do |method, scheme|
+      stream = Kemal::HTTP2::Stream.new(1, Channel(Kemal::HTTP2::Event).new)
+      [{":method", method}, {":scheme", scheme}, {":path", "/test?q=1"},
+       {":authority", "example.org"}, {"x-id", "123"}, {":other", "ignored"}].each do |key, text|
+        name = key.to_slice.dup
+        value = text.to_slice.dup
+        stream.receive_header(name, value, 4096) { fail "Unexpected reset" }.should eq(0)
+        name.fill(0_u8)
+        value.fill(0_u8)
+      end
+      stream.method.should eq(method)
+      stream.scheme.should eq(scheme)
+      stream.path.should eq("/test?q=1")
+      stream.authority.should eq("example.org")
+      stream.headers.to_a.should eq([{"x-id", ["123"]}])
+    end
+  end
+
   it "accepts the exact header budget and reports a stream-local failure only once" do
     stream = Kemal::HTTP2::Stream.new(1, Channel(Kemal::HTTP2::Event).new)
     codes = [] of UInt32
