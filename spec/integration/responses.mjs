@@ -43,6 +43,13 @@ export default async function responses({ session, h1, h2, withoutZlib }) {
   session.settings({ initialWindowSize: 0 });
   const blocked = session.request({ ":path": "/fixed" });
   await once(blocked, "response");
+  // A buffered close submits its headers and DATA in the same event.
+  // The headers must arrive even though the first DATA cannot be copied.
+  const buffered = session.request({ ":path": "/grow-response/1024", "accept-encoding": "identity" });
+  const [metadata] = await once(buffered, "response");
+  assert.equal(metadata["x-buffered"], "yes");
+  assert.equal(metadata["content-length"], "1024");
+  assert.equal(buffered.readableLength, 0);
   const empty = session.request({ ":path": "/flush-empty" });
   const [fields] = await once(empty, "response");
   assert.equal(fields[":status"], 200);
@@ -52,6 +59,10 @@ export default async function responses({ session, h1, h2, withoutZlib }) {
   let resumed = "";
   for await (const chunk of blocked) resumed += chunk;
   assert.equal(resumed, "abcdef");
+  let bodyAfterCredit = "";
+  for await (const chunk of buffered) bodyAfterCredit += chunk;
+  assert.equal(bodyAfterCredit, "a".repeat(1023) + "b");
+  assert.equal(buffered.rstCode, 0);
 
   const noContent = await h2("/no-content");
   assert.equal(noContent.status, 204);

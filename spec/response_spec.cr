@@ -8,7 +8,11 @@ describe Kemal::HTTP2::Response do
     output = response.output.as(HTTP::Server::Response::Output)
     limit = output.buffer_size
     output.write_byte(65_u8)
-    response.print "b" * 1023
+    output.@buffer_size.should eq(129)
+    response.print "b" * 128
+    output.@buffer_size.should eq(129)
+    response.headers_sent?.should be_false
+    response.print "b" * (1024 - 129)
     output.buffer_size.should eq(limit)
     output.@buffer_size.should eq(1025)
     output.buffer_size = limit
@@ -32,6 +36,20 @@ describe Kemal::HTTP2::Response do
     response.discard_unsent_body.should be_true
     response.close
     events.receive.as(Kemal::HTTP2::Headers).fields.should eq([{":status", "200"}, {"content-length", "0"}])
+  end
+
+  it "skips intermediate buffers when a tiny response grows past 1 KiB" do
+    events = Channel(Kemal::HTTP2::Event).new(1)
+    response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
+    output = response.output.as(HTTP::Server::Response::Output)
+    response.print "a" * 128
+    output.@buffer_size.should eq(129)
+    response.print "b" * 1024
+    output.@buffer_size.should eq(4097)
+    response.headers_sent?.should be_false
+    Bytes.new(output.@out_buffer, output.@out_count).should eq(("a" * 128 + "b" * 1024).to_slice)
+    response.discard_unsent_body.should be_true
+    response.close
   end
 
   it "buffers single 1 KiB and 4 KiB writes across resets under a custom limit" do
@@ -86,6 +104,48 @@ describe Kemal::HTTP2::Response do
     headers = events.receive.as(Kemal::HTTP2::Headers)
     headers.fields.should eq([{":status", "200"}, {"content-length", "40960"}])
     headers.final.should be_true
+    events.receive?.should be_nil
+  end
+
+  it "publishes a buffered response in one event and waits for the last byte" do
+    events = Channel(Kemal::HTTP2::Event).new(1)
+    stream = Kemal::HTTP2::Stream.new(1, events)
+    response = Kemal::HTTP2::Response.new(stream, false)
+    response.print "abc"
+    response.headers["X-Late"] = "yes"
+    closed = Channel(Nil).new(1)
+    spawn do
+      response.close
+      closed.send(nil)
+    end
+    output = events.receive.as(Kemal::HTTP2::Output)
+    output.fields.should eq([{":status", "200"}, {"x-late", "yes"}, {"content-length", "3"}])
+    output.final.should be_true
+    stream.queue_output(output) { fail "Unexpected resume" }
+    # The peer can hold its window at zero before the first provider call.
+    output.fields.not_nil!.should be_empty
+    pending = stream.pending.not_nil!
+    pending.fields.should be_nil
+    pending.bytes.to_unsafe.should eq(output.bytes.to_unsafe)
+    buffer = Bytes.new(3)
+    flags = 0_u32
+    stream.provide(buffer.to_unsafe, 2, pointerof(flags)).should eq(2)
+    flags.should eq(0)
+    select
+    when closed.receive
+      fail "Closed before the last byte was copied"
+    else
+    end
+    stream.provide(buffer.to_unsafe + 2, 1, pointerof(flags)).should eq(1)
+    buffer.should eq("abc".to_slice)
+    flags.should eq(LibKemalH2::EOF)
+    select
+    when closed.receive
+    when timeout(1.second)
+      fail "Buffered close did not finish"
+    end
+    response.headers["X-Late"].should eq("yes")
+    events.close
     events.receive?.should be_nil
   end
 

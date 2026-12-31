@@ -2,6 +2,10 @@ module Kemal::HTTP2
   class Session
     private def queue_output(event : Output)
       return unless stream = @streams[event.id]?
+      if fields = event.fields
+        stream.progress = Kemal::HTTP2.now
+        respond(Headers.new(event.id, fields, false))
+      end
       # With no credit nghttp2 won't poll the DATA provider, even for
       # an empty EOF. All prior writes were acknowledged, so an empty
       # trailing HEADERS block can end the stream without a window update.

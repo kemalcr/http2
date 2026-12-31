@@ -94,10 +94,10 @@ module Kemal::HTTP2
 
     # Retain the caller's slice only until libnghttp2 has copied it. A reset
     # closes the acknowledgement channel even if the peer's window is zero.
-    def write(bytes : Bytes, final : Bool)
+    def write(bytes : Bytes, final : Bool, fields = nil)
       check_open
       return if bytes.empty? && !final
-      enqueue(Output.new(@id, bytes, final))
+      enqueue(Output.new(@id, bytes, final, fields))
       @sent.receive unless bytes.empty?
     rescue Channel::ClosedError
       raise StreamClosed.new("HTTP/2 stream closed")
@@ -125,7 +125,10 @@ module Kemal::HTTP2
     # The provider only needs a wakeup if it previously asked for data.
     # Install the slice first so a resumed read can consume it immediately.
     def queue_output(chunk : Output, &) : Nil
-      @pending = chunk
+      # libnghttp2 has copied the fields. A copy of the event can stay
+      # on the writer's stack while DATA waits for window credit.
+      chunk.fields.try &.clear
+      @pending = Output.new(@id, chunk.bytes, chunk.final)
       return unless @deferred
       @deferred = false
       yield

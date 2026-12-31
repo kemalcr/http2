@@ -225,13 +225,16 @@ gets its earlier read mode back after negotiation. HTTP/2 reads encrypted
 bytes directly into 4 KiB buffers. After a read fills one, subsequent
 reads on that connection use 16 KiB buffers. Once OpenSSL has copied
 the encrypted bytes, the session reuses that read buffer for plaintext.
+Short exchanges reuse one 4 KiB buffer. After growth, the reader can
+fill a second buffer while the session processes the first. The reader
+waits when both are in use, limiting read storage to 32 KiB per connection.
 The TLS wrapper batches small HTTP/2 writes in at most 4 KiB. The stream
 upload window is unchanged.
 
 For buffered HTTP/2 responses, the adapter can start with enough storage
-for a single 1 KiB or 4 KiB write. Each stage adds one byte because
+for a single 128-byte, 1 KiB or 4 KiB write. Each stage adds one byte because
 Crystal sends a write equal to the buffer size directly. The buffer grows
-as needed, up to the configured size, with at most two copies of pending
+as needed, up to the configured size, with at most three copies of pending
 data. The configured size still determines when a write bypasses buffering
 and how long a draft can be replaced or its length inferred.
 
@@ -468,6 +471,15 @@ WORKERS=2 REQUESTS=51200 CONCURRENCY=128 H2_SESSIONS=8 TRIALS=3 \
   H2_ONLY=1 DELAY_MS=2 RELEASE=1 \
   script/local-server bench/server.cr node bench/client.mjs
 ```
+
+Set `RESOURCES=1` to sample server CPU time and cumulative GC allocation
+before and after each timed trial. This mode raises the benchmark server's
+connection and handler limits by one for the HTTP/1.1 metrics connection.
+The per-request deltas include the cost
+of the benchmark control requests and other process activity. Use long
+trials to amortize that cost. Allocation measures churn. See the
+[buffer and response comparison](docs/local-validation.md#reusing-socket-buffers-and-sending-buffered-responses)
+for latency, CPU time, allocation and resident memory measurements.
 
 Each worker on the client issues its next request after the previous one
 finishes. `CONCURRENCY` is the total across sessions. Each session carries
