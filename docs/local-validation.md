@@ -352,6 +352,50 @@ Allocated bytes fell by 4.8%. The throughput ranges overlapped.
 Repeating the 64 stalled responses with 50 custom fields each left
 zero sampled arrays or trimmed values live after GC.
 
+#### Request field copies
+
+`c38ed2f` compares pseudo-header names during the native callback. It
+reuses the exact literals `GET` and `https` and copies the other stored
+values. A unit test overwrites the borrowed bytes after each callback.
+
+The following GET trials compare `d1e50fc` with `c38ed2f` in release
+mode. Each build ran six trials per row except for the 256,000-request
+row, which used four. The first three rows used one session and one
+worker. The last used eight sessions and four workers.
+
+| Requests per trial | In flight | Requests/s | p99 ms | CPU µs/request | Allocated bytes/request |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64,000 | 64 | 104,505 → 99,607 | 1.21 → 1.43 | 7.55 → 7.99 | 5,090 → 4,900 |
+| 128,000 | 64 | 100,221 → 98,139 | 1.35 → 1.43 | 7.73 → 8.08 | 5,092 → 4,900 |
+| 256,000 | 64 | 102,522 → 101,961 | 1.33 → 1.33 | 7.65 → 7.89 | 5,090 → 4,900 |
+| 64,000 | 128 | 84,377 → 83,804 | 2.94 → 2.63 | 11.13 → 10.60 | 5,209 → 5,017 |
+
+The consistent gain was about 190 fewer allocated bytes per GET.
+Single-worker throughput dropped 4.7% in the shortest comparison and
+0.55% in the longest. An isolated test of stream creation, four
+pseudo-headers and two ordinary headers took about 422 → 313 ns per
+iteration across ten batches of 400,000. That test excludes scheduling,
+TLS, routing and the client.
+
+#### Combined changes
+
+These six-trial medians compare the original server with counters
+(`da7e7fe`) to `c38ed2f` on the same machine. The GET comparison
+included `d1e50fc` between the two builds in each direction. The echo
+comparisons used the two builds in alternating order as above.
+
+| Workload, in flight | Requests/s | p99 ms | CPU µs/request | Allocated bytes/request |
+| --- | ---: | ---: | ---: | ---: |
+| GET, 64 | 94,863 → 99,607 | 1.40 → 1.43 | 12.13 → 7.99 | 7,358 → 4,900 |
+| 16 KiB, 32 | 20,061 → 24,419 | 2.61 → 2.79 | 157.05 → 114.00 | 79,122 → 54,143 |
+| 128 KiB, 16 | 3,824 → 5,026 | 5.54 → 4.52 | 612.38 → 345.12 | 292,934 → 111,086 |
+
+The 16 KiB echo still had higher p99. In a separate experiment on
+`d1e50fc`, adding 256 bytes to the large socket buffers reduced its
+p99 from 2.81 to 2.50 ms. The 128 KiB echo then allocated 137,029
+bytes per request instead of 112,034 and used 11% more CPU time.
+The two large socket buffers remain at 16 KiB each.
+
 ## Sustained connections
 
 ### Initial macOS run at `8f845d5`
