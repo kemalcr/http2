@@ -34,9 +34,9 @@ module Kemal::HTTP2
       @reset_queued || @sent.closed? || @events.closed?
     end
 
-    def start_dispatch(*, receive_body : Bool = false) : Nil
+    def start_dispatch(*, receive_body : Bool = false, pool : Input::Pool? = nil) : Nil
       raise IO::Error.new("Stream is no longer pending") unless @dispatch_state.pending?
-      @input = Input.new(@id, @events) if receive_body && !@received_end
+      @input = Input.new(@id, @events, pool) if receive_body && !@received_end
       @dispatch_state = DispatchState::Started
       @dispatched = true
     end

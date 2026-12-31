@@ -41,7 +41,7 @@ module Kemal::HTTP2
     private def start_handler(stream, expects_continue)
       @handlers.add(1)
       @last_id = stream.id
-      stream.start_dispatch(receive_body: true)
+      stream.start_dispatch(receive_body: true, pool: @server.upload_pool)
       @server.dispatch_stream(stream, @socket.remote_address, @socket.local_address, expects_continue: expects_continue) do
         finish_handler
       end

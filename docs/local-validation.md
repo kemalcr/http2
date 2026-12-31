@@ -396,6 +396,29 @@ p99 from 2.81 to 2.50 ms. The 128 KiB echo then allocated 137,029
 bytes per request instead of 112,034 and used 11% more CPU time.
 The two large socket buffers remain at 16 KiB each.
 
+#### Reusing large upload rings
+
+Each listener can keep up to 256 KiB per ring size for the 16 KiB,
+32 KiB and 65,535-byte classes. The pool clears the bytes before reuse.
+A miss allocates normally. The listener drops the cache on shutdown.
+
+The table compares `a7636e9` and `820584b` using the release echo setup
+above on macOS. Each build ran two launches of three trials. A third
+build testing small upload prefixes was included in the rotation.
+The three builds ran in forward and reverse order with no concurrent
+compilation. The last row used four workers and eight sessions.
+
+| Echo, in flight | Requests/s | p99 ms | CPU µs/request | Allocated bytes/request |
+| --- | ---: | ---: | ---: | ---: |
+| 16 KiB, 32 | 24,971 → 28,343 | 2.67 → 2.22 | 111.56 → 83.15 | 54,148 → 37,919 |
+| 128 KiB, 16 | 5,058 → 5,410 | 4.51 → 4.33 | 345.12 → 243.23 | 112,912 → 52,009 |
+| 128 KiB, 32 | 5,171 → 5,505 | 8.68 → 8.31 | 346.86 → 253.50 | 116,463 → 53,598 |
+
+The 16 KiB echo used 30% fewer allocated bytes and its median p99
+fell by 0.45 ms. Reuse reduced allocation on the larger transfers by
+about 54%. The retained idle capacity is a fixed cost per warmed listener.
+Measure RSS separately from allocation rate.
+
 ## Sustained connections
 
 ### Initial macOS run at `8f845d5`

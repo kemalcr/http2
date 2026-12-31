@@ -220,6 +220,14 @@ send its response. At 100 fully buffered uploads,
 budget about 6.25 MiB per connection for the live rings, plus temporary
 allocations, handler, TLS and protocol overhead.
 
+Each listener reuses cleared upload buffers across streams. It caches at
+most sixteen 16 KiB buffers, eight 32 KiB buffers and four 65,535-byte
+buffers (under 768 KiB of idle buffer capacity in total). A ring returns
+only after growth has copied its unread bytes, the last read and end of
+stream have both occurred, or the body has been cancelled. Shallow copies
+opt out of reuse. Closing the listener drops cached buffers and prevents
+late returns from filling the cache again.
+
 Before the TLS handshake the adapter disables TCP read-ahead. HTTP/1.1
 gets its earlier read mode back after negotiation. HTTP/2 reads encrypted
 bytes directly into 4 KiB buffers. After a read fills one, subsequent
