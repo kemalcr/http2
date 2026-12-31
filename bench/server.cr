@@ -27,7 +27,8 @@ end
 tls = OpenSSL::SSL::Context::Server.new
 tls.certificate_chain = ENV["TLS_CERT"]
 tls.private_key = ENV["TLS_KEY"]
-# Leave room for the 512-request trials and both protocols' connection pools.
-Kemal::HTTP2.enable(tls, max_connections: 1024, max_handlers: 1024,
+# Resource snapshots use one extra HTTP/1.1 connection alongside both pools.
+limit = ENV["RESOURCES"]? == "1" ? 1025 : 1024
+Kemal::HTTP2.enable(tls, max_connections: limit, max_handlers: limit,
   max_client_connections: nil, max_client_handlers: nil)
 Kemal.run

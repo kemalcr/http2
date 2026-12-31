@@ -473,7 +473,9 @@ WORKERS=2 REQUESTS=51200 CONCURRENCY=128 H2_SESSIONS=8 TRIALS=3 \
 ```
 
 Set `RESOURCES=1` to sample server CPU time and cumulative GC allocation
-before and after each timed trial. The per-request deltas include the cost
+before and after each timed trial. This mode raises the benchmark server's
+connection and handler limits by one for the HTTP/1.1 metrics connection.
+The per-request deltas include the cost
 of the benchmark control requests and other process activity. Use long
 trials to amortize that cost. Allocation measures churn. See the
 [buffer and response comparison](docs/local-validation.md#reusing-socket-buffers-and-sending-buffered-responses)
