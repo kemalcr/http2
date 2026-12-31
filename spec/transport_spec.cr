@@ -176,6 +176,44 @@ private def check_socket_reuse(server, cert)
   first.should eq(42_u8)
 end
 
+private class DeadlineSession < Kemal::HTTP2::Session
+  def check_schedule
+    setup
+    now = Kemal::HTTP2.now
+    # A new header block could start immediately after this check.
+    check_interval.should eq(30.seconds)
+    @activity = now - 40.seconds
+    expire(now).should eq(now + 20.seconds)
+
+    # An open stream suspends idle expiry. Check the nearest active
+    # deadline even when the other stream has just made progress.
+    first = Kemal::HTTP2::Stream.new(1, @events)
+    second = Kemal::HTTP2::Stream.new(3, @events)
+    @streams[1] = first
+    @streams[3] = second
+    first.progress = now - 112.seconds
+    second.progress = now
+    @activity = now - 59.seconds
+    expire(now).should eq(now + 8.seconds)
+    @header_since = now - 27.seconds
+    expire(now).should eq(now + 3.seconds)
+    @header_since = nil
+    first.progress = now
+    expire(now).should eq(now + 30.seconds)
+    second.progress = now - 119_500.milliseconds
+    expire(now).should eq(now + 1.second)
+  ensure
+    LibKemalH2.free(@native) unless @native.null?
+  end
+end
+
+private def check_session_deadlines(server, cert)
+  with_transport(server, cert, "h2", true) do |socket|
+    listener = Kemal::HTTP2::Server.new(HTTP::ErrorHandler.new)
+    DeadlineSession.new(listener, socket).check_schedule
+  end
+end
+
 private def check_session_teardown(server, cert)
   with_transport(server, cert, "h2", true) do |socket|
     listener = Kemal::HTTP2::Server.new(HTTP::ErrorHandler.new)
@@ -212,6 +250,7 @@ describe Kemal::HTTP2::Transport do
         check_timeouts(server, cert.path)
         check_fragmented_input(server, cert.path)
         check_socket_reuse(server, cert.path)
+        check_session_deadlines(server, cert.path)
         check_session_teardown(server, cert.path)
         check_buffers(server, cert.path, "h2", true)
         check_buffers(server, cert.path, "http/1.1", true)

@@ -33,13 +33,10 @@ module Kemal::HTTP2
       setup
       spawn read_socket
       flush
-      tick = Kemal::HTTP2.now + 1.second
+      tick = @activity + check_interval
       stop = @stop
       loop do
-        if Kemal::HTTP2.now >= tick
-          expire
-          tick = Kemal::HTTP2.now + 1.second
-        end
+        tick = expire if Kemal::HTTP2.now >= tick
         if @draining && @streams.empty?
           finish_peer_drain if @peer_goaway
           break
