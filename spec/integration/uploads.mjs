@@ -18,7 +18,12 @@ export default async function uploads({ session, h2 }) {
   // expand the shared window.
   await Promise.all([checkCopy(session, 16384, 2), checkCopy(session, 16384, 3)]);
   assert.ok(session.state.remoteWindowSize <= 65535);
-  await checkCopy(session, 131073, 1);
+  assert.equal((await h2("/size", "POST", "x".repeat(262145))).data, "262145");
+  assert.ok(session.state.remoteWindowSize <= 65535);
+
+  // Multiple bidirectional transfers share one connection and keep
+  // the smaller window while responses are already flowing.
+  await Promise.all(Array.from({ length: 8 }, (_, i) => checkCopy(session, 131073 + i, i)));
   assert.ok(session.state.remoteWindowSize <= 65535);
 
   // A final decision made from the request headers needs no upload.
@@ -121,9 +126,11 @@ export default async function uploads({ session, h2 }) {
   await closed;
   assert.equal(ignored.rstCode, 0);
 
-  // Multiple bidirectional transfers share one connection and exceed both
-  // the stream and connection windows. Each has a distinct binary payload.
-  await Promise.all(Array.from({ length: 8 }, (_, i) => checkCopy(session, 131073 + i, i)));
+  // Several simultaneous uploads cross the stream window before their
+  // handlers begin responding.
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    assert.equal((await h2("/size", "POST", "x".repeat(262145))).data, "262145");
+  }));
   // Only the shared window grows. Available credit varies with the
   // last WINDOW_UPDATE, so check the range after all transfers finish.
   assert.equal(session.remoteSettings.initialWindowSize, 65535);

@@ -169,11 +169,10 @@ module Kemal::HTTP2
       when Output
         queue_output(event)
       when Consumed
-        return true unless @streams.has_key?(event.id)
-        # Only spend an extra connection WINDOW_UPDATE once a handler
-        # consumes an ongoing upload alongside another stream. Stream
-        # windows (and thus the individual ring limits) stay unchanged.
-        if !@expanded_window && @streams.size > 1
+        return true unless stream = @streams[event.id]?
+        # Allow more bytes in flight for sustained uploads. Keep the
+        # smaller window when handlers already stream responses back.
+        if !@expanded_window && @streams.size > 1 && stream.record_upload_credit(event.size)
           check LibKemalH2.set_local_window_size(@native, 0, 0, MULTIPLEXED_WINDOW)
           @expanded_window = true
         end
