@@ -458,6 +458,106 @@ to 304,800 KiB in the last three. After the quiet period, heap in use
 fell from 21,164 to 11,132 KiB on collection while RSS stayed near
 207,000 KiB. This run does not establish a steady-state RSS limit.
 
+#### Sharing the 32 KiB cache with responses
+
+The new `RESPONSE_BYTES` mode serves one prebuilt binary payload and
+checks each received chunk. The 16 KiB response exercises a buffered
+close. A single 32 KiB write bypasses the buffer. Echo requests also
+exercise upload rings, which compete for the same eight 32 KiB slots.
+
+The table shows release medians over six trials per build on macOS
+arm64, Crystal 1.22.3, libnghttp2 1.72.0. Both builds used the same
+benchmark code. `2a2e24c` uses the previous library and `cc9455e` adds
+buffer reuse. For each workload the server ran three trials per launch,
+then both builds ran again in reverse order. No other benchmarks or
+compilation ran during these trials.
+
+| Workload, in flight | Requests/s | p99 ms | CPU µs/request | Allocated bytes/request |
+| --- | ---: | ---: | ---: | ---: |
+| 16 KiB response, 32 | 32,657 → 37,679 | 2.05 → 1.73 | 75.44 → 33.10 | 36,962 → 8,679 |
+| 16 KiB echo, 32 | 27,727 → 29,098 | 2.29 → 2.18 | 83.95 → 37.59 | 37,932 → 8,124 |
+| 128 KiB echo, 16 | 5,410 → 5,613 | 4.76 → 6.14 | 238.72 → 172.02 | 51,703 → 19,976 |
+| 128 KiB echo, 32 | 5,341 → 5,610 | 11.30 → 10.11 | 253.35 → 188.47 | 53,290 → 23,110 |
+| Small GET, 64 | 94,936 → 93,392 | 1.59 → 1.71 | 8.49 → 7.99 | 4,900 → 4,900 |
+| 32 KiB response, 32 | 25,379 → 25,836 | 2.42 → 2.40 | 36.80 → 36.08 | 5,672 → 5,683 |
+
+For the fixed response test run each launch with
+
+```sh
+WORKERS=1 H2_SESSIONS=8 CONCURRENCY=32 REQUESTS=24000 RESPONSE_BYTES=16384 \
+  DELAY_MS=0 TRIALS=3 H2_ONLY=1 RESOURCES=1 RELEASE=1 \
+  script/local-server bench/server.cr node bench/client.mjs
+```
+
+Use 12,000 requests for the 32 KiB response. The small GET used 192,000
+requests, one session and 64 in flight. Echo rows use the same settings
+as the earlier upload tests. Only the last 128 KiB echo configuration
+used four workers.
+
+The 16 KiB fixed response used 76.5% fewer allocated bytes and improved
+throughput by 15.4%. The 32 KiB direct write and small GET had little
+change in allocation. There was no consistent tail latency improvement
+on the 128 KiB, one-worker echo. The first six trials per build showed
+a 29% p99 increase. Reversing the launch order and increasing each trial
+from 4,000 to 16,000 requests gave a median p99 of 4.17 → 4.04 ms and
+throughput of 5,647 → 6,128 requests/s.
+
+A second small GET comparison in reverse order measured 106,302 →
+92,049 requests/s. On the last of four launches, the updated server
+used 23–31 µs of CPU per request across all three trials. Its first
+launch used 7.78–8.63 µs. To check run-to-run variation we also ran
+one trial per process on ten fresh launches per build.
+Medians were 103,302 → 103,363 requests/s, 1.25 ms p99 and 4,900
+allocated bytes/request on both builds, and 8.02 → 8.01 µs of CPU
+per request. Both builds had individual trials above 11 µs. The larger
+CPU spike did not recur and its cause remains unknown.
+
+#### Repeated connections with the shared buffer cache
+
+The mixed fixture opens 1,000 sessions in each round, half with a short
+upload prefix and half waiting for their first upload bytes. It exercises
+response streaming and connection churn separately from the fixed
+response benchmark. The release builds used the same command on macOS.
+
+```sh
+mkdir -p .crystal
+WORKERS=4 TRACK_SESSIONS=1 ROUNDS=30 FORCE_GC=0 FINAL_GC=1 \
+  SETTLE_SECONDS=60 RELEASE=1 script/local-server bench/mixed.cr \
+  node bench/mixed.mjs > .crystal/mixed.jsonl &&
+  node bench/memory.mjs < .crystal/mixed.jsonl
+```
+
+Each build ran once. Other local checks ran concurrently, including a
+separate sustained workload during the updated run. These observations
+check resource recovery. Variation in runtime and native allocations
+limits the interpretation of differences in RSS between runs.
+
+| Measurement in KiB | Before (`5386667`) | After (`cc9455e`) |
+| --- | ---: | ---: |
+| Mean allocation per round | 35,903 | 35,793 |
+| Median RSS at drain, rounds 1–5 | 332,688 | 323,664 |
+| Median RSS at drain, rounds 26–30 | 396,336 | 381,424 |
+| RSS after 60 seconds idle | 273,616 | 258,240 |
+| RSS after final GC | 273,648 | 258,256 |
+| Estimated heap in use after final GC | 21,228 | 27,320 |
+
+Both runs closed 90,210 streams. Sessions, connections and handlers
+returned to zero on each drain. Weak references to the first 1,000
+sessions cleared by round five on the baseline and round three on the
+updated build. During the final idle minute RSS dropped by about
+120 MiB in both runs. The explicit GC then reduced estimated heap in
+use while RSS barely changed. The updated build had a higher final
+heap estimate despite its lower sampled RSS. These runs do not
+establish lower long-term resident memory or rule out slow growth.
+
+A separate process running the updated release build with four
+workers and eight persistent sessions completed a five-minute soak.
+It verified 1,334,920 requests including 19,164 binary uploads on
+2,757 connections. The first and last 14 running RSS samples had
+medians of 42,288 and 42,224 KiB. After drain the listener was the
+only socket and the descriptor count excluding worker semaphores
+returned to seven.
+
 ## Sustained connections
 
 ### Initial macOS run at `8f845d5`
