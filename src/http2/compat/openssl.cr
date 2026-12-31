@@ -81,6 +81,13 @@ module Kemal::HTTP2
     end
 
     def receive(input : SocketInput, &)
+      raise IO::EOFError.new unless receive?(input) { |bytes| yield bytes }
+    end
+
+    # :nodoc:
+    # A peer can send close_notify in the same read as its last DATA or
+    # GOAWAY. Deliver the plaintext first and report orderly EOF as false.
+    def receive?(input : SocketInput, &) : Bool
       # The memory BIO copies the ciphertext before SSL_read writes to the
       # same storage. A short read can complete a much larger TLS record.
       buffer = input.buffer
@@ -90,7 +97,7 @@ module Kemal::HTTP2
 
     # Callers passing a borrowed slice retain its contents.
     def receive(encrypted : Bytes, &)
-      receive(encrypted, Bytes.new(16_384)) { |bytes| yield bytes }
+      raise IO::EOFError.new unless receive(encrypted, Bytes.new(16_384)) { |bytes| yield bytes }
     end
 
     private def receive(encrypted, buffer, &)
@@ -104,8 +111,8 @@ module Kemal::HTTP2
           yield buffer[0, n]
         else
           case LibSSL.ssl_get_error(@socket.@ssl, n)
-          when .want_read?   then return
-          when .zero_return? then raise IO::EOFError.new
+          when .want_read?   then return true
+          when .zero_return? then return false
           else                    raise IO::Error.new("TLS read failed")
           end
         end

@@ -76,13 +76,13 @@ module Kemal::HTTP2
           break
         when event = @events.receive
           break if event.is_a?(SocketEOF)
-          receive_input(event) { } if event.is_a?(SocketInput)
+          if event.is_a?(SocketInput)
+            break unless receive_input(event) { }
+          end
         when timeout(remaining)
           break
         end
       end
-    rescue IO::EOFError
-      # The peer completed its TLS shutdown.
     end
   end
 end
