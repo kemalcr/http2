@@ -3,6 +3,36 @@ module Kemal::HTTP2
   # window bounds this ring. Only delivery to the app returns stream credit.
   class Input < IO
     WINDOW = 65_535
+
+    # :nodoc:
+    # Each listener retains at most 256 KiB per size class. Only Input
+    # takes this lock while holding its own lock, never the reverse.
+    class Pool
+      private BYTES_PER_SIZE = 256 * 1024
+      @lock = Lock.new
+      @buffers = {16_384 => Array(Bytes).new, 32_768 => Array(Bytes).new, WINDOW => Array(Bytes).new}
+
+      def take(size : Int32) : Bytes?
+        return if size < 16_384
+        @lock.synchronize { @buffers[size]?.try &.pop? }
+      end
+
+      def recycle(buffer : Bytes) : Nil
+        return if buffer.size < 16_384
+        # Clear the previous upload before another stream can take it.
+        buffer.fill(0_u8)
+        @lock.synchronize do
+          if bucket = @buffers[buffer.size]?
+            bucket << buffer if bucket.size < BYTES_PER_SIZE // buffer.size
+          end
+        end
+      end
+
+      def close : Nil
+        @lock.synchronize { @buffers.clear }
+      end
+    end
+
     @lock = Lock.new
     @ready = Channel(Nil).new(1)
     @buffer = Bytes.empty
@@ -12,7 +42,16 @@ module Kemal::HTTP2
     @done = false
     @cancelled = false
 
-    def initialize(@id : Int32, @events : Channel(Event))
+    def initialize(@id : Int32, @events : Channel(Event), @pool : Pool? = nil)
+    end
+
+    # Reference#dup shares the backing slice. Leave its lifetime to the
+    # GC once either copy could still refer to it after the other closes.
+    def dup
+      @lock.synchronize do
+        @pool = nil
+        super
+      end
     end
 
     # Do not reserve a full stream window for a pending or small upload.
@@ -22,10 +61,11 @@ module Kemal::HTTP2
       while capacity < required
         capacity = Math.min(capacity * 2, WINDOW)
       end
-      buffer = Bytes.new(capacity)
+      buffer = @pool.try(&.take(capacity)) || Bytes.new(capacity)
       first = Math.min(@size, @buffer.size - @offset)
       @buffer[@offset, first].copy_to(buffer)
       @buffer[0, @size - first].copy_to(buffer + first)
+      @pool.try &.recycle(@buffer)
       @buffer = buffer
       @offset = 0
     end
@@ -72,6 +112,8 @@ module Kemal::HTTP2
     # The handler may keep the request alive after finishing its upload.
     # Caller holds @lock and no more body bytes are expected.
     private def release_buffer
+      @pool.try &.recycle(@buffer)
+      @pool = nil
       @buffer = Bytes.empty
       @offset = @size = 0
     end

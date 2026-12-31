@@ -126,6 +126,19 @@ private class QueuedServer
 end
 
 describe Kemal::HTTP2::Server do
+  it "drops cached upload rings on shutdown and ignores late returns" do
+    server = Kemal::HTTP2::Server.new(ListenerHandler.new)
+    pool = server.upload_pool
+    pool.recycle(Bytes.new(16_384))
+    stream = Kemal::HTTP2::Stream.new(1, Channel(Kemal::HTTP2::Event).new)
+    stream.start_dispatch(receive_body: true, pool: pool)
+    stream.input.not_nil!.push(Bytes.new(32_768))
+    server.close
+    pool.take(16_384).should be_nil
+    stream.done
+    pool.take(32_768).should be_nil
+  end
+
   it "bounds connections, handlers and fallback I/O by default" do
     server = Kemal::HTTP2::Server.new(ListenerHandler.new)
     server.max_connections.should eq(256)

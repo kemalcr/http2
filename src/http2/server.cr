@@ -10,6 +10,8 @@ module Kemal::HTTP2
     getter handshake_timeout : Time::Span
     getter fallback_timeout : Time::Span?
     getter headers_timeout : Time::Span
+    # :nodoc:
+    getter upload_pool = Input::Pool.new
     @guard = Lock.new
     @connections = 0
     @handlers = 0
@@ -119,6 +121,7 @@ module Kemal::HTTP2
         @stopping = true
         {@sessions.to_a, @handshakes.keys}
       end
+      @upload_pool.close
       sessions.each(&.stop)
       pending.each { |raw| disconnect(raw) }
       super

@@ -2,6 +2,70 @@ require "spec"
 require "../src/http2"
 
 describe Kemal::HTTP2::Input do
+  it "reuses a cleared ring only after the last byte is read" do
+    pool = Kemal::HTTP2::Input::Pool.new
+    events = Channel(Kemal::HTTP2::Event).new
+    input = Kemal::HTTP2::Input.new(1, events, pool)
+    data = Bytes.new(16_384, 42_u8)
+    input.push(data)
+    address = input.@buffer.to_unsafe.address
+    input.finish
+    input.read_byte.should eq(42)
+    pool.take(data.size).should be_nil
+    input.gets_to_end.to_slice.should eq(data + 1)
+
+    other = Kemal::HTTP2::Input.new(3, events, pool)
+    other.push(data[0, 9000])
+    other.@buffer.to_unsafe.address.should eq(address)
+    (other.@buffer + 9000).all?(&.zero?).should be_true
+    input.read_byte.should be_nil
+    input.close
+    pool.take(data.size).should be_nil
+    other.close
+    other.close
+    pool.take(data.size).not_nil!.all?(&.zero?).should be_true
+    pool.take(data.size).should be_nil
+  end
+
+  it "copies a wrapped ring before returning it to the pool" do
+    pool = Kemal::HTTP2::Input::Pool.new
+    input = Kemal::HTTP2::Input.new(1, Channel(Kemal::HTTP2::Event).new, pool)
+    data = Bytes.new(30_000) { |i| (i % 251).to_u8 }
+    input.push(data[0, 16_000])
+    input.read_fully(Bytes.new(10_000))
+    input.push(data[16_000, 9000])
+    input.push(data + 25_000)
+    pool.take(16_384).not_nil!.all?(&.zero?).should be_true
+    input.finish
+    input.gets_to_end.to_slice.should eq(data + 10_000)
+    pool.take(32_768).not_nil!.all?(&.zero?).should be_true
+  end
+
+  it "keeps shared slices out of the pool after a shallow copy" do
+    pool = Kemal::HTTP2::Input::Pool.new
+    input = Kemal::HTTP2::Input.new(1, Channel(Kemal::HTTP2::Event).new, pool)
+    input.push(Bytes.new(16_384, 42_u8))
+    input.finish
+    copy = input.dup
+    input.close
+    pool.take(16_384).should be_nil
+    copy.read_byte.should eq(42)
+    copy.close
+    pool.take(16_384).should be_nil
+  end
+
+  it "bounds idle storage independently for each large ring size" do
+    pool = Kemal::HTTP2::Input::Pool.new
+    sizes = { {8192, 0}, {16_384, 16}, {32_768, 8}, {65_535, 4} }
+    sizes.each do |size, limit|
+      (limit + 1).times { pool.recycle(Bytes.new(size)) }
+    end
+    sizes.each do |size, limit|
+      limit.times { pool.take(size).not_nil!.size.should eq(size) }
+      pool.take(size).should be_nil
+    end
+  end
+
   it "does not reopen a finished or cancelled upload on a late push" do
     input = Kemal::HTTP2::Input.new(1, Channel(Kemal::HTTP2::Event).new)
     input.push("kept".to_slice)
