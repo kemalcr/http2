@@ -244,8 +244,13 @@ waits when both are in use, limiting read storage to 32 KiB per connection.
 After ten seconds without a read of at least 4 KiB, the next short read
 returns the connection to a single 4 KiB buffer. A completely quiet
 socket keeps its buffers until traffic resumes or the connection closes.
-The TLS wrapper batches small HTTP/2 writes in at most 4 KiB. The stream
-upload window is unchanged.
+The TLS wrapper batches small HTTP/2 writes in at most 4 KiB. When
+multiple streams are open, up to eight ready buffered responses with
+bodies of at most 128 bytes can share a flush. The session never waits
+for the next response to form a batch. It processes each response
+through libnghttp2 in order and flushes before handling other events.
+Explicit flushes and the upload window are unchanged.
+See the [small response and shutdown measurements](docs/local-validation.md#small-responses-and-connection-shutdown).
 
 For buffered HTTP/2 responses, the adapter can start with enough storage
 for a single 128-byte, 1 KiB or 4 KiB write. Each stage adds one byte because
