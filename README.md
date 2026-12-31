@@ -400,9 +400,10 @@ the client. HTTP/1.1 socket timeouts have no separate counter.
   and any alternate SNI contexts against
   [RFC 9113 §9.2](https://www.rfc-editor.org/rfc/rfc9113.html#section-9.2).
   The adapter leaves the application's cipher list unchanged. The
-  adapter depends on Crystal's socket BIO, request processor, `IO::MultiWriter`
-  and response internals. Recheck both protocols when changing the compiler
-  or TLS stack.
+  adapter depends on Crystal's socket BIO, request processor, `IO::MultiWriter`,
+  header storage and response initialization. Recheck both protocols when
+  changing the compiler or TLS stack. See the [stream and GET measurements](docs/local-validation.md#stream-size-and-get-response-allocations)
+  for the allocation impact of the HTTP/2 response changes.
 - HTTP/2 support excludes h2c, CONNECT tunnels, WebSockets over HTTP/2,
   server push and application access to trailers. Use one writer per
   response. Keep protocol upgrades on HTTP/1.1.
