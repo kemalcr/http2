@@ -18,6 +18,12 @@ post "/copy" do |env|
   ""
 end
 
+# Only the disposable benchmark server exposes process-wide counters.
+get "/metrics" do
+  cpu = Process.times
+  {cpuSeconds: cpu.utime + cpu.stime, allocatedBytes: GC.stats.total_bytes}.to_json
+end
+
 tls = OpenSSL::SSL::Context::Server.new
 tls.certificate_chain = ENV["TLS_CERT"]
 tls.private_key = ENV["TLS_KEY"]

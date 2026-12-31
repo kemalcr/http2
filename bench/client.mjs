@@ -11,6 +11,7 @@ const concurrency = Number(process.env.CONCURRENCY || 16);
 const sessions = Number(process.env.H2_SESSIONS || 1);
 const trials = Number(process.env.TRIALS || 1);
 const h2Only = process.env.H2_ONLY === "1";
+const resources = process.env.RESOURCES === "1";
 const echoBytes = Number(process.env.ECHO_BYTES || 0);
 assert.ok(Number.isSafeInteger(echoBytes) && echoBytes >= 0);
 assert.ok(Number.isSafeInteger(count) && count >= concurrency);
@@ -53,9 +54,20 @@ async function request(protocol, id, worker) {
   assert.equal(data, `result-${id}`);
 }
 
+async function snapshot() {
+  const req = https({ ...tls, host: "127.0.0.1", port, path: "/metrics" });
+  req.end();
+  const [res] = await once(req, "response");
+  assert.equal(res.statusCode, 200);
+  let data = "";
+  for await (const chunk of res) data += chunk;
+  return JSON.parse(data);
+}
+
 async function measure(protocol, trial) {
   connections.clear();
   await Promise.all(Array.from({length: concurrency}, (_, i) => request(protocol, i, i)));
+  const before = resources && await snapshot();
   const latency = [];
   const start = performance.now();
   await Promise.all(Array.from({length: concurrency}, async (_, worker) => {
@@ -66,11 +78,17 @@ async function measure(protocol, trial) {
     }
   }));
   const elapsed = performance.now() - start;
+  const metrics = {};
+  if (before) {
+    const after = await snapshot();
+    metrics.cpuUsPerRequest = Number(((after.cpuSeconds - before.cpuSeconds) * 1e6 / count).toFixed(2));
+    metrics.allocatedBytesPerRequest = Math.round((after.allocatedBytes - before.allocatedBytes) / count);
+  }
   assert.equal(latency.length, count);
   latency.sort((a, b) => a - b);
   const q = p => Number(latency[Math.ceil(count * p) - 1].toFixed(2));
   console.log(JSON.stringify({protocol, trial, count, concurrency, echoBytes, sockets: protocol === "h2" ? sessions : connections.size,
-    requestsPerSecond: Math.round(count * 1000 / elapsed), p50ms: q(.5), p95ms: q(.95), p99ms: q(.99)}));
+    requestsPerSecond: Math.round(count * 1000 / elapsed), p50ms: q(.5), p95ms: q(.95), p99ms: q(.99), ...metrics}));
 }
 
 try {

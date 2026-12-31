@@ -469,6 +469,11 @@ WORKERS=2 REQUESTS=51200 CONCURRENCY=128 H2_SESSIONS=8 TRIALS=3 \
   script/local-server bench/server.cr node bench/client.mjs
 ```
 
+Set `RESOURCES=1` to sample server CPU time and cumulative GC allocation
+before and after each timed trial. The per-request deltas include the cost
+of the benchmark control requests and other process activity. Use long
+trials to amortize that cost. Allocation measures churn, not resident memory.
+
 Each worker on the client issues its next request after the previous one
 finishes. `CONCURRENCY` is the total across sessions. Each session carries
 at most 100 simultaneous requests. The route echoes an ID after a simulated
