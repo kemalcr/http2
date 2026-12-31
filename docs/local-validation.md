@@ -306,6 +306,33 @@ median full-load RSS by 7% relative to the baseline. Connections that
 fill the first buffer can still retain both larger buffers until they
 close. These short runs with explicit GC do not establish a memory limit.
 
+#### Headers held while DATA waits for credit
+
+A follow-up check compared `19f5b0f` and `52dc7ff` with 64 buffered
+responses on one HTTP/2 connection. The client advertised a zero stream
+window. Each response had 50 custom fields with 1,000-byte values padded
+with whitespace and a four-byte body. The server tracked weak references
+to each temporary field array and one trimmed value per array. After all
+headers arrived, the server forced GC while the writers still waited.
+
+In two release runs per build, all 64 arrays and sampled values remained
+live before the change and zero remained live after it. Opening the
+window delivered every body. In a debug build the empty arrays could
+remain on suspended stacks, so the session also clears their entries
+after libnghttp2 copies the fields. The application keeps its original
+response headers.
+
+The same loopback settings as above gave these medians over six trials
+per build. The baseline includes the benchmark counters. The final
+column includes the change to release submitted fields.
+
+| Workload, in flight | Metric | Baseline `da7e7fe` | Updated `52dc7ff` |
+| --- | --- | ---: | ---: |
+| GET, 64 | Requests/s | 97,109 | 104,621 |
+| GET, 64 | Allocated bytes/request | 7,354 | 5,348 |
+| 128 KiB, 16 | Requests/s | 3,842 | 5,054 |
+| 128 KiB, 16 | Allocated bytes/request | 293,371 | 113,874 |
+
 ## Sustained connections
 
 ### Initial macOS run at `8f845d5`
