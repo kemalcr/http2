@@ -560,6 +560,78 @@ returned to seven.
 
 ## Sustained connections
 
+### Upload flow control
+
+We compared `a84f3c5` (the adapter from `5ad023a` with the new benchmark)
+with `32ad75c` on macOS arm64, Crystal 1.22.3 in release mode, Node
+26.15.1 and libnghttp2 1.72.0. The handler now batches stream credit
+until it has read at least 32,767 bytes. The session continues
+to report connection consumption as DATA arrives.
+
+The session raises the shared receive window once, after a stream
+reports at least 65,535 bytes of reads while other streams are open,
+before it queues response data or finishes receiving the upload.
+It uses [libnghttp2's local window setter](https://nghttp2.org/documentation/nghttp2_session_set_local_window_size.html)
+with stream ID zero and a 256 KiB target. The larger allowance lasts
+until disconnect. It can increase the bytes in flight across streams.
+Each upload ring still holds at most 65,535 unread bytes.
+
+An earlier build (`a5d4906`) grew the window on the first credit event
+with overlapping streams. With eight sessions and concurrency 32, the
+128 KiB + 1 byte echo allocated about 13% more per request than the
+baseline with one worker. Waiting for sustained reads before response
+data avoided that increase in the comparison below.
+
+Each row gives the median of six warmed trials per build on loopback.
+Each server launch ran three trials of one workload. With one worker
+the order was baseline, updated, updated, baseline. Four workers used
+the reverse order. The upload client checks the byte count, the echo
+client checks every byte and the GET client checks the returned ID.
+For example, the concurrent 1 MiB upload used this command.
+
+```sh
+H2_ONLY=1 RESOURCES=1 DELAY_MS=0 TRIALS=3 RELEASE=1 WORKERS=1 \
+  H2_SESSIONS=8 CONCURRENCY=16 REQUESTS=768 UPLOAD_BYTES=1048576 \
+  script/local-server bench/server.cr node bench/client.mjs
+```
+
+For echo use `ECHO_BYTES` in place of `UPLOAD_BYTES`. For GET omit both.
+CPU and allocation are server process deltas per request. Allocation
+measures cumulative GC bytes. These short runs include client and TLS
+costs in throughput and latency and do not measure retained memory.
+
+| Workload | Workers | Sessions | Concurrency | Requests | Requests/s | p99 (ms) | CPU (µs/request) | Allocated (B/request) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 MiB upload | 1 | 1 | 1 | 384 | 574.50 → 961 | 2.38 → 1.54 | 995.69 → 855.27 | 91,711 → 89,045 |
+| 1 MiB upload | 1 | 8 | 16 | 768 | 1,685 → 1,938 | 12.34 → 11.01 | 643.57 → 557.88 | 92,306 → 73,225 |
+| 128 KiB + 1 byte upload | 1 | 8 | 32 | 4,000 | 11,293.50 → 13,817.50 | 4.30 → 3.84 | 107.55 → 77.86 | 15,808 → 14,480.50 |
+| 1 MiB echo | 1 | 8 | 16 | 512 | 805 → 814.50 | 23.31 → 24.48 | 1,328.55 → 1,333.08 | 126,587.50 → 117,455 |
+| 128 KiB + 1 byte echo | 1 | 8 | 32 | 3,000 | 5,762.50 → 6,105 | 7.90 → 7.43 | 189.73 → 177.68 | 24,128.50 → 22,275.50 |
+| 16 KiB echo | 1 | 8 | 32 | 8,000 | 28,286 → 28,922 | 2.16 → 2.20 | 40.83 → 40.56 | 8,428 → 8,272.50 |
+| GET | 1 | 8 | 64 | 40,000 | 99,919 → 97,525 | 1.44 → 1.63 | 8.50 → 8.84 | 4,753 → 4,769.50 |
+| 1 MiB upload | 4 | 1 | 1 | 384 | 586.50 → 915.50 | 2.03 → 1.46 | 959.86 → 868.19 | 91,627 → 89,029.50 |
+| 1 MiB upload | 4 | 8 | 16 | 768 | 1,650.50 → 1,915.50 | 12.36 → 11.21 | 659.35 → 550.73 | 92,363.50 → 72,903 |
+| 128 KiB + 1 byte upload | 4 | 8 | 32 | 4,000 | 11,299 → 13,800 | 4.23 → 3.80 | 99.27 → 77.15 | 15,889 → 14,458 |
+| 1 MiB echo | 4 | 8 | 16 | 512 | 805 → 821.50 | 23.59 → 23.06 | 1,292.46 → 1,252.87 | 127,869.50 → 118,082 |
+| 128 KiB + 1 byte echo | 4 | 8 | 32 | 3,000 | 5,828.50 → 5,945 | 7.70 → 7.75 | 187.11 → 183.12 | 23,977 → 22,692 |
+| 16 KiB echo | 4 | 8 | 32 | 8,000 | 28,895 → 28,685 | 2.08 → 2.14 | 40.02 → 39.69 | 8,634.50 → 8,636.50 |
+| GET | 4 | 8 | 64 | 40,000 | 97,153 → 97,494 | 1.36 → 1.37 | 8.98 → 9.57 | 4,753.50 → 4,770 |
+
+At eight sessions and concurrency 16, 1 MiB uploads gained 15–16% in
+throughput, used 13–17% less CPU and allocated about 21% fewer bytes.
+Serial uploads also improved even though they kept the initial
+connection window. The one-worker 1 MiB echo had a higher p99 despite
+lower allocation. GET allocated about 16 extra bytes per request and
+its one-worker p99 rose from 1.44 to 1.63 ms in this sample.
+
+A separate [mixed run](../README.md#local-benchmarks) with four workers,
+`ROUNDS=3 SETTLE_SECONDS=5 TRACK_SESSIONS=1 RELEASE=1` and the default
+forced collections closed 9,021 streams across three rounds of 1,000
+sessions. Active sessions and handlers returned to zero after each round.
+The first batch had 183 live weak references at the first drain and zero
+at the second and third drains. This checks cleanup under mixed traffic.
+It does not establish a long-term RSS trend.
+
 ### Small responses and connection shutdown
 
 We compared `f8db915` and `42f072c` on macOS arm64 with Crystal 1.22.3
