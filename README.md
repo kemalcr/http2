@@ -232,9 +232,9 @@ The TLS wrapper batches small HTTP/2 writes in at most 4 KiB. The stream
 upload window is unchanged.
 
 For buffered HTTP/2 responses, the adapter can start with enough storage
-for a single 1 KiB or 4 KiB write. Each stage adds one byte because
+for a single 128-byte, 1 KiB or 4 KiB write. Each stage adds one byte because
 Crystal sends a write equal to the buffer size directly. The buffer grows
-as needed, up to the configured size, with at most two copies of pending
+as needed, up to the configured size, with at most three copies of pending
 data. The configured size still determines when a write bypasses buffering
 and how long a draft can be replaced or its length inferred.
 

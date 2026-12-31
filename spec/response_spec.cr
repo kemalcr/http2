@@ -8,7 +8,11 @@ describe Kemal::HTTP2::Response do
     output = response.output.as(HTTP::Server::Response::Output)
     limit = output.buffer_size
     output.write_byte(65_u8)
-    response.print "b" * 1023
+    output.@buffer_size.should eq(129)
+    response.print "b" * 128
+    output.@buffer_size.should eq(129)
+    response.headers_sent?.should be_false
+    response.print "b" * (1024 - 129)
     output.buffer_size.should eq(limit)
     output.@buffer_size.should eq(1025)
     output.buffer_size = limit
@@ -32,6 +36,20 @@ describe Kemal::HTTP2::Response do
     response.discard_unsent_body.should be_true
     response.close
     events.receive.as(Kemal::HTTP2::Headers).fields.should eq([{":status", "200"}, {"content-length", "0"}])
+  end
+
+  it "skips intermediate buffers when a tiny response grows past 1 KiB" do
+    events = Channel(Kemal::HTTP2::Event).new(1)
+    response = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
+    output = response.output.as(HTTP::Server::Response::Output)
+    response.print "a" * 128
+    output.@buffer_size.should eq(129)
+    response.print "b" * 1024
+    output.@buffer_size.should eq(4097)
+    response.headers_sent?.should be_false
+    Bytes.new(output.@out_buffer, output.@out_count).should eq(("a" * 128 + "b" * 1024).to_slice)
+    response.discard_unsent_body.should be_true
+    response.close
   end
 
   it "buffers single 1 KiB and 4 KiB writes across resets under a custom limit" do

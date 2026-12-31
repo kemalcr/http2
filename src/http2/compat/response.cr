@@ -55,9 +55,8 @@ module Kemal::HTTP2
       # IO::Buffered uses @buffer_size both as allocation size and as the
       # threshold for publishing a write. Grow before a small buffer would
       # cause an early flush, leaving the configured threshold observable.
-      # One byte of headroom keeps single 1 KiB and 4 KiB writes buffered.
-      private SMALL_BUFFER  = 1024 + 1
-      private MEDIUM_BUFFER = 4096 + 1
+      # One byte of headroom keeps writes at each threshold buffered.
+      private BUFFER_SIZES = {129, 1025, 4097}
       @full_size : Int32?
 
       def buffer_size : Int32
@@ -86,18 +85,26 @@ module Kemal::HTTP2
           # Large writes bypass the buffer, except for a possible tail
           # when the output is configured to flush on newline.
           return if count >= limit && !flush_on_newline?
-          capacity = fits_buffer?(count, MEDIUM_BUFFER) ? Math.min(limit, MEDIUM_BUFFER) : limit
+          capacity = next_capacity(count, limit)
           buffer = Bytes.new(capacity)
           @out_buffer.copy_to(buffer.to_unsafe, @out_count) if @out_count > 0
           @out_buffer = buffer.to_unsafe
           @buffer_size = capacity
           @full_size = nil if capacity == limit
-        elsif @out_buffer.null? && count < MEDIUM_BUFFER
-          capacity = count < SMALL_BUFFER ? SMALL_BUFFER : MEDIUM_BUFFER
+        elsif @out_buffer.null?
+          capacity = next_capacity(count, @buffer_size)
           return if @buffer_size <= capacity
           @full_size = @buffer_size
           @buffer_size = capacity
         end
+      end
+
+      private def next_capacity(count, limit)
+        BUFFER_SIZES.each do |capacity|
+          return limit if capacity >= limit
+          return capacity if fits_buffer?(count, capacity)
+        end
+        limit
       end
 
       # IO::Buffered writes a single full block directly, but allows
