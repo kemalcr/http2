@@ -173,6 +173,35 @@ private class BurstReader
 end
 
 private class ReadSession < Kemal::HTTP2::Session
+  def check_handler_backlog
+    @handlers.add(2)
+    [1, 3].each do |id|
+      stream = Kemal::HTTP2::Stream.new(id, @events)
+      stream.start_dispatch
+      @streams[id] = stream
+    end
+    take_handler_yield?.should be_false
+    closed(1, LibKemalH2::NO_ERROR)
+    closed(3, LibKemalH2::NO_ERROR)
+    # Coalesce closures and leave slots with the handlers until exit.
+    take_handler_yield?.should be_true
+    take_handler_yield?.should be_false
+    @handlers.get.should eq(2)
+
+    # A refused stream cannot wake an application writer.
+    @streams[5] = Kemal::HTTP2::Stream.new(5, @events)
+    closed(5, LibKemalH2::REFUSED_STREAM)
+    take_handler_yield?.should be_false
+    @handlers.sub(2)
+
+    # A handler that already exited needs no scheduling turn.
+    stream = Kemal::HTTP2::Stream.new(7, @events)
+    stream.start_dispatch
+    @streams[7] = stream
+    closed(7, LibKemalH2::NO_ERROR)
+    take_handler_yield?.should be_false
+  end
+
   def check_resize
     spawn read_socket(BurstReader.new, Time::Span.zero)
     {4096, 16_384, 16_384, 4096, 4096, 16_384, 16_384, 4096}.each_with_index do |capacity, i|
@@ -315,7 +344,9 @@ describe Kemal::HTTP2::Transport do
         check_socket_reuse(server, cert.path)
         with_transport(server, cert.path, "h2", true) do |socket|
           listener = Kemal::HTTP2::Server.new(HTTP::ErrorHandler.new)
-          ReadSession.new(listener, socket).check_resize
+          session = ReadSession.new(listener, socket)
+          session.check_handler_backlog
+          session.check_resize
           socket.write_byte(42_u8)
           socket.flush
         end

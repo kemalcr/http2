@@ -560,6 +560,102 @@ returned to seven.
 
 ## Sustained connections
 
+### Handler scheduling under GET load
+
+A session can receive new requests before the writers of the previous
+responses have resumed. In a diagnostic build we observed 100 handlers
+still occupying slots with 15 streams open. The admission limit covered
+both. After one or more dispatched streams close, the updated session
+checks for more active handlers than open streams before processing the
+next socket input. It yields once in that case, outside the native
+callbacks. Only handler exit releases a slot. A handler that continues
+doing work after sending its response still counts.
+
+We compared `411d56c` and `87524fb` on macOS arm64 with Crystal 1.22.3
+in release mode, Node 26.15.1 and libnghttp2 1.72.0. A local diagnostic
+client used one libnghttp2 thread per TLS connection with four connections.
+Each thread refilled requests as streams closed and checked 60,000
+responses to `GET /work/123456` with `DELAY_MS=0`. The client stopped
+at the first failure. The table counts runs completing all 240,000
+requests. Each incomplete run saw a `REFUSED_STREAM`. These are run
+counts, not per-request refusal rates. The comparison overlapped local
+compatibility checks.
+
+| Server workers | In flight per connection | Completed before | Completed after |
+| ---: | ---: | ---: | ---: |
+| 1 | 64 | 0/4 | 4/4 |
+| 1 | 96 | 1/4 | 4/4 |
+| 1 | 100 | 0/4 | 4/4 |
+| 4 | 64 | 2/4 | 4/4 |
+| 4 | 96 | 0/4 | 4/4 |
+| 4 | 100 | 0/4 | 3/4 |
+
+For separate throughput and latency measurements, we ran the
+[local benchmarks](../README.md#local-benchmarks) after the other local
+checks finished. Parallel GET uses `bench/parallel.mjs` from the updated
+checkout for both builds. GET and upload use `bench/client.mjs` with
+`H2_ONLY=1`. All runs use `DELAY_MS=0 RESOURCES=1 RELEASE=1 TRIALS=3`.
+Use `UPLOAD_BYTES=1048576` for the upload rows. Set `WORKERS`,
+`H2_SESSIONS`, `CONCURRENCY` and `REQUESTS` per row.
+
+Each comparison reports medians of six warmed trials per build. Each
+server launch ran three trials. Parallel GET ran baseline, updated,
+updated, baseline with one worker and the reverse with four. The other
+client used the opposite orders. Throughput and latency include the
+client and TLS. CPU and allocation are server process deltas.
+
+| Workload | Workers | Sessions | Concurrency | Requests | Requests/s | p99 (ms) | CPU (µs/request) | Allocated (B/request) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Parallel GET | 1 | 4 | 64 | 120,000 | 268,785.5 → 267,126 | 0.688 → 0.698 | 7.22 → 7.27 | 4,331 → 4,331.5 |
+| Parallel GET | 1 | 4 | 128 | 120,000 | 286,227 → 290,075.5 | 0.978 → 0.968 | 6.805 → 6.84 | 4,296 → 4,293 |
+| Parallel GET | 1 | 4 | 256 | 160,000 | 326,021.5 → 331,372.5 | 1.481 → 1.847 | 5.41 → 5.455 | 4,301 → 4,294.5 |
+| Parallel GET | 1 | 8 | 256 | 160,000 | 316,300.5 → 304,706 | 1.705 → 1.373 | 5.755 → 6.4 | 4,294 → 4,281.5 |
+| Parallel GET | 4 | 4 | 64 | 120,000 | 253,449.5 → 258,832.5 | 0.707 → 0.706 | 7.945 → 8.02 | 4,330.5 → 4,331 |
+| Parallel GET | 4 | 4 | 128 | 120,000 | 280,848.5 → 277,481.5 | 0.988 → 1.003 | 6.46 → 7.4 | 4,296 → 4,293 |
+| Parallel GET | 4 | 4 | 256 | 160,000 | 325,923 → 324,742 | 1.522 → 1.449 | 5.635 → 5.69 | 4,300.5 → 4,295.5 |
+| Parallel GET | 4 | 8 | 256 | 160,000 | 231,160.5 → 274,935.5 | 9.786 → 2.066 | 17.655 → 9.855 | 4,298 → 4,285 |
+| GET | 1 | 8 | 64 | 80,000 | 96,928 → 98,170.5 | 1.31 → 1.335 | 8.13 → 8.26 | 4,338 → 4,338 |
+| GET | 1 | 1 | 64 | 80,000 | 120,125.5 → 114,065 | 1.135 → 1.44 | 6.55 → 6.93 | 4,298 → 4,298.5 |
+| 1 MiB upload | 1 | 8 | 16 | 768 | 1,870.5 → 1,878.5 | 11.405 → 11.315 | 564.63 → 558.96 | 72,790.5 → 72,716 |
+| GET | 4 | 8 | 64 | 80,000 | 97,588.5 → 97,679 | 1.625 → 1.41 | 8.85 → 8.905 | 4,338 → 4,338 |
+| GET | 4 | 1 | 64 | 80,000 | 117,197 → 115,880.5 | 1.115 → 1.14 | 6.685 → 7.155 | 4,297.5 → 4,297 |
+| 1 MiB upload | 4 | 8 | 16 | 768 | 1,898.5 → 1,887.5 | 11.37 → 11.27 | 548.35 → 550.75 | 72,897.5 → 72,781.5 |
+
+At eight sessions and concurrency 256 the one-worker parallel GET p99
+fell from 1.705 to 1.373 ms while throughput fell 3.7%. The four-worker
+result was sensitive to the launch. Baseline p99 ranged from 15.804
+to 49.079 ms on one server and 1.766 to 3.767 ms on the other. The
+updated trials ranged from 1.402 to 2.177 ms. With four sessions and
+the same concurrency, one-worker p99 went up from 1.481 to 1.847 ms.
+With a single Node event loop and a single session, the one-worker
+rate fell 5% and p99 went from 1.135 to 1.44 ms.
+
+To check the two most variable parallel GET cases, we repeated each
+with six fresh servers per build, one warmed trial per launch and the
+same request counts. We reversed the launch order after each pair.
+With one worker and four connections, p99 went from 2.140 to 1.826 ms
+and throughput from 295,331 to 304,173.5 requests/s. With four workers
+and eight connections, p99 went from 1.995 to 1.816 ms and throughput
+from 297,958.5 to 300,616 requests/s. Both used concurrency 256.
+
+We also measured the local libnghttp2 diagnostic client separately
+from the stress comparison. Eight connections each kept 32 requests
+in flight for 40,000 verified responses per connection. Six launches
+per build alternated order within pairs. With one server worker,
+median p99 fell from 1.925 to 1.005 ms and throughput fell from
+377,060.5 to 345,280 requests/s. With four workers, p99 fell from
+1.605 to 1.048 ms and throughput fell from 417,383.5 to 363,859.5
+requests/s. The diagnostic reused a fixed path, unlike the Node
+clients. The scheduling turn reduced refusals and some tail latencies
+at a cost to peak throughput. It does not guarantee admission.
+
+In a separate mixed check, three rounds of 1,000 TLS sessions closed
+9,021 streams. Sessions and handlers returned to zero after each drain.
+The first batch had 121 live weak references after the first drain and
+zero at the next two drains. The [mixed benchmark](../README.md#local-benchmarks)
+used `WORKERS=4 ROUNDS=3 SETTLE_SECONDS=5 TRACK_SESSIONS=1 RELEASE=1`
+with its default forced collections.
+
 ### Stream size and GET response allocations
 
 We compared `784d7d8` and `47854be` on macOS arm64 with Crystal

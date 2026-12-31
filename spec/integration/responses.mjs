@@ -37,6 +37,17 @@ async function shortResponses({ session, h2, port }) {
 
 export default async function responses({ session, h1, h2, port, withoutZlib }) {
   await shortResponses({ session, h2, port });
+
+  // Refill each lane immediately after its response ends. The owner can
+  // already have new input queued when the previous writers wake up.
+  await Promise.all(Array.from({ length: 12 }, async (_, lane) => {
+    for (let i = 0; i < 32; i++) {
+      const name = "refill-" + lane + "-" + i;
+      const reply = await h2("/hello/" + name + "?q=ok");
+      assert.equal(reply.status, 200);
+      assert.equal(reply.data, name + " ok 127.0.0.1:" + port);
+    }
+  }));
   for (const size of [1024, 1025, 1026, 4095, 4096, 4097, 4098, 32768, 32769]) {
     const reply = await h2("/grow-response/" + size, "GET", undefined, undefined,
       { "accept-encoding": "identity" });

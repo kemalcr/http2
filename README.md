@@ -164,6 +164,12 @@ with `Connection: close`. Neither request enters Kemal middleware.
 Include SSE, upgraded connections and application cleanup in capacity
 planning. Detached background work needs a separate limit.
 
+When a dispatched stream closes, the session checks for handlers still
+finishing before it processes the next socket input. If running handlers
+outnumber open streams, the session yields once to let runnable writers
+finish. It does not wait for cleanup. The same admission limits apply
+if those handlers are still running.
+
 The per-client limits keep one address from filling the listener with idle
 connections or slow uploads. With the defaults, one client can hold 192
 connections and 100 handlers. A client is an IPv4 address or an IPv6 /64
@@ -523,6 +529,23 @@ at most 100 simultaneous requests. The route echoes an ID after a simulated
 wait of `DELAY_MS` milliseconds. Set it to zero to skip the wait. These
 results include the client and TLS transport. Real routes also depend on
 response size, middleware, CPU work and downstream latency.
+
+For HTTP/2 GETs, `bench/parallel.mjs` drives each TLS session from a
+separate Node worker thread. Use this when a single client event loop
+limits throughput. Choose 1–16 sessions. Both `REQUESTS` and `CONCURRENCY`
+must divide evenly across them. `WORKERS` controls the Crystal server.
+All clients warm up before each trial and check every status and body.
+The client always samples server CPU and allocations. Throughput includes
+the time from releasing the first worker to completion of the last one.
+
+```sh
+WORKERS=4 H2_SESSIONS=4 CONCURRENCY=128 REQUESTS=120000 TRIALS=3 \
+  DELAY_MS=0 RESOURCES=1 RELEASE=1 \
+  script/local-server bench/server.cr node bench/parallel.mjs
+```
+
+See the [handler scheduling measurements](docs/local-validation.md#handler-scheduling-under-get-load)
+for results with both clients.
 
 Set `ECHO_BYTES=16384` to replace the delayed GET with a binary POST to
 `/copy`. The client checks every echoed byte. This measures streaming in
