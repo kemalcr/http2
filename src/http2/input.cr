@@ -57,7 +57,9 @@ module Kemal::HTTP2
     # Do not reserve a full stream window for a pending or small upload.
     # On growth, put both halves of a wrapped queue back in read order.
     private def grow(required)
-      capacity = Math.max(4096, @buffer.size)
+      # A short prefix can sit on an open stream for a long time. Skip
+      # the small stage entirely when the first chunk already exceeds it.
+      capacity = required <= 256 ? 256 : Math.max(4096, @buffer.size)
       while capacity < required
         capacity = Math.min(capacity * 2, WINDOW)
       end

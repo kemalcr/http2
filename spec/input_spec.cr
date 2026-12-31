@@ -2,6 +2,35 @@ require "spec"
 require "../src/http2"
 
 describe Kemal::HTTP2::Input do
+  it "keeps a short prefix small and grows a wrapped prefix in order" do
+    events = Channel(Kemal::HTTP2::Event).new
+    input = Kemal::HTTP2::Input.new(1, events)
+    data = Bytes.new(500) { |i| (i % 251).to_u8 }
+    input.push(Bytes.empty)
+    input.@buffer.should be_empty
+    input.push(data[0, 256])
+    input.@buffer.size.should eq(256)
+    input.read_fully(Bytes.new(200))
+    input.push(data[256, 200])
+    input.@buffer.size.should eq(256)
+    input.push(data + 456)
+    input.@buffer.size.should eq(4096)
+    input.finish
+    input.gets_to_end.to_slice.should eq(data + 200)
+    input.@buffer.should be_empty
+  end
+
+  it "chooses the initial ring size from the first nonempty chunk" do
+    events = Channel(Kemal::HTTP2::Event).new
+    { {1, 256}, {257, 4096}, {4096, 4096}, {4097, 8192}, {16_384, 16_384} }.each do |size, capacity|
+      input = Kemal::HTTP2::Input.new(1, events)
+      input.push(Bytes.new(size))
+      input.@buffer.size.should eq(capacity)
+      input.close
+      input.@buffer.should be_empty
+    end
+  end
+
   it "reuses a cleared ring only after the last byte is read" do
     pool = Kemal::HTTP2::Input::Pool.new
     events = Channel(Kemal::HTTP2::Event).new
