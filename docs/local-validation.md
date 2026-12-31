@@ -613,6 +613,43 @@ baseline order. GET used 60,000 requests with concurrency 64. Echo used
 
 These small differences do not establish a throughput improvement.
 
+#### Five minutes of periodic traffic
+
+One four-worker run per build used 20 GET bursts at 15-second intervals
+on the same 1,000 connections after a 32 KiB upload per connection.
+The two processes ran concurrently on the same machine alongside other
+checks. Allocation, CPU and collection deltas span the end of the first
+upload through the last GET, including 20,000 GETs and control requests.
+The `resumed` snapshot then requested GC. Another 1,000 uploads verified
+regrowth before drain. Both servers closed 22,000 streams and returned
+to zero sessions and handlers.
+
+| Measurement | Baseline | Both changes |
+| --- | ---: | ---: |
+| Allocated (KiB) | 298,391 | 119,338 |
+| Process CPU (s) | 1.712 | 0.907 |
+| Automatic collections | 48 | 26 |
+| Total stop-the-world marking time (ms) | 301.90 | 151.62 |
+| Median marking time per collection (ms) | 4.59 | 4.91 |
+| Longest marking time (ms) | 18.38 | 14.66 |
+| RSS at the last GET (KiB) | 212,992 | 179,312 |
+| Estimated used heap at resumed snapshot (KiB) | 57,576 | 25,536 |
+| RSS at drain (KiB) | 223,344 | 230,560 |
+
+We matched the collection numbers at the two endpoints to Boehm's
+`World-stopped marking` lines with `GC_PRINT_STATS=1` in the server log.
+These times cover the marking phase only. They exclude the explicit
+collections after the last GET. Total marking time fell by about half,
+while the median per collection rose by 0.32 ms. The standard deviation
+across marking times fell from 3.94 to 2.43 ms. One paired run cannot
+establish a bound on individual pauses or request latency.
+
+In a separate four-worker check, 96 sessions each paused an upload for
+10.7 seconds three times, with short reads and sibling GETs before
+resumption or cancellation. We verified 192 completed uploads and 576
+sibling GETs across 96 cancellations. Kemal logged stream closures
+during cancellation. The server stopped cleanly.
+
 ### Initial macOS run at `8f845d5`
 
 The macOS release build ran for 300 seconds with four workers, two
