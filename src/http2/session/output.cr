@@ -23,9 +23,13 @@ module Kemal::HTTP2
       unless event.interim || event.fields.any? { |name, _| name == "date" }
         event.fields << {"date", HTTP.format_time(Time.utc)}
       end
-      # Both submission APIs copy the field bytes before returning.
-      fields = event.fields.map do |name, value|
-        LibKemalH2::Field.new(name: name.to_unsafe, namelen: name.bytesize,
+      # Both submission APIs copy the fields before returning. Keep common
+      # blocks on the stack and size larger ones by the actual field count.
+      local = uninitialized LibKemalH2::Field[8]
+      count = event.fields.size
+      fields = count <= local.size ? local.to_slice[0, count] : Slice.new(count, LibKemalH2::Field.new)
+      event.fields.each_with_index do |(name, value), i|
+        fields[i] = LibKemalH2::Field.new(name: name.to_unsafe, namelen: name.bytesize,
           value: value.to_unsafe, valuelen: value.bytesize,
           flags: (name == "set-cookie" ? 1_u8 : 0_u8))
       end

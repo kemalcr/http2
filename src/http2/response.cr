@@ -129,7 +129,8 @@ module Kemal::HTTP2
     end
 
     private def fields_for(code, headers, *, interim = false)
-      fields = [{":status", code}]
+      fields = Array(Tuple(String, String)).new(6)
+      fields << {":status", code}
       nominated = headers["Connection"]?.try &.downcase.split(',').map(&.strip)
       headers.each do |name, values|
         name = name.downcase

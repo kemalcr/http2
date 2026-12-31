@@ -22,6 +22,23 @@ export default async function hints({ session, h1, h2 }) {
   assert.equal(hintedBody, "ready");
   assert.equal((await h1("/hints")).data, "ready");
 
+  const blocks = [];
+  const many = session.request({ ":path": "/hint-fields" });
+  many.on("headers", fields => blocks.push(fields));
+  const [reply] = await once(many, "response");
+  assert.equal(blocks.length, 5);
+  for (const [index, count] of [7, 8, 9, 32, 2].entries()) {
+    const fields = blocks[index];
+    assert.equal(fields[":status"], 103);
+    assert.equal(Object.keys(fields).length, count);
+    for (let i = 0; i < count - 1; i++) assert.equal(fields["x-hint-" + i], count + "-" + i);
+  }
+  assert.equal(reply[":status"], 200);
+  assert.deepEqual(reply["set-cookie"], Array.from({ length: 12 }, (_, i) => `id${i}=${i}`));
+  let body = "";
+  for await (const chunk of many) body += chunk;
+  assert.equal(body, "done");
+
   for (const status of [100, 101, 103, 600, 999]) {
     const bad = session.request({ ":path": "/invalid-final/" + status });
     bad.on("headers", () => assert.fail("Unexpected interim response"));
