@@ -45,13 +45,17 @@ module Kemal::HTTP2
     end
 
     private def flush
+      write_frames
+      @socket.flush
+    end
+
+    private def write_frames
       loop do
         count = LibKemalH2.send(@native, out bytes)
         check(count)
         break if count == 0
         @socket.write(Bytes.new(bytes, count.to_i))
       end
-      @socket.flush
     end
 
     private def reset(id, code)

@@ -45,8 +45,7 @@ module Kemal::HTTP2
 
         select
         when event = @events.receive
-          break if event.is_a?(SocketEOF)
-          handle(event)
+          break unless handle_ready(event, tick)
         when @abort.receive?
           break
         when stop.receive?
@@ -70,6 +69,37 @@ module Kemal::HTTP2
       end
       @streams.clear
       LibKemalH2.free(@native) unless @native.null?
+    end
+
+    private def small_response?(event) : Bool
+      event.is_a?(Output) && event.final && !event.fields.nil? && event.bytes.size <= 128
+    end
+
+    # Share one TLS flush across at most eight ready buffered responses.
+    # Serialize each first so DATA copies, acknowledgements and stream
+    # closures keep their order. Never wait for another response.
+    private def handle_ready(event : Event, tick : Instant) : Bool
+      if @streams.size > 1 && small_response?(event) && !@draining
+        7.times do
+          handle(event)
+          write_frames
+          return true if @streams.empty? || @abort.closed? || @stop.closed? || Kemal::HTTP2.now >= tick
+          select
+          when ready = @events.receive
+            event = ready
+          else
+            return true
+          end
+          unless small_response?(event)
+            # Publish earlier responses before input, EOF or an explicit flush.
+            @socket.flush
+            break
+          end
+        end
+      end
+      return false if event.is_a?(SocketEOF)
+      handle(event)
+      true
     end
 
     private def read_socket(raw = @transport.raw, keep_large = 10.seconds)

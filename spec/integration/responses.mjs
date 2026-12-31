@@ -4,7 +4,39 @@ import { once } from "node:events";
 import { constants } from "node:http2";
 import { gunzipSync, inflateSync } from "node:zlib";
 
-export default async function responses({ session, h1, h2, withoutZlib }) {
+// Cross the eight-response flush boundary while every DATA writer is
+// waiting for credit. All headers and an unrelated HEAD must still arrive.
+async function shortResponses({ session, h2, port }) {
+  const original = session.localSettings.initialWindowSize;
+  const authority = "127.0.0.1:" + port;
+  session.settings({ initialWindowSize: 0 });
+  const replies = await Promise.all(Array.from({ length: 12 }, async (_, i) => {
+    const name = "item-" + i;
+    const path = "/hello/" + name + "?q=ok";
+    const stream = session.request({ ":path": path, ":authority": authority, "accept-encoding": "identity" });
+    const [headers] = await once(stream, "response");
+    const expected = name + " ok " + authority;
+    assert.equal(headers[":status"], 200);
+    assert.equal(headers["content-length"], String(expected.length));
+    assert.equal(stream.readableLength, 0);
+    return { stream, expected };
+  }));
+  assert.equal((await h2("/", "HEAD")).status, 200);
+  const cancelled = replies.splice(4, 1)[0].stream;
+  const closed = once(cancelled, "close");
+  cancelled.close(constants.NGHTTP2_CANCEL);
+  await closed;
+  session.settings({ initialWindowSize: original });
+  await Promise.all(replies.map(async ({ stream, expected }) => {
+    let body = "";
+    for await (const chunk of stream) body += chunk;
+    assert.equal(body, expected);
+    assert.equal(stream.rstCode, 0);
+  }));
+}
+
+export default async function responses({ session, h1, h2, port, withoutZlib }) {
+  await shortResponses({ session, h2, port });
   for (const size of [1024, 1025, 1026, 4095, 4096, 4097, 4098, 32768, 32769]) {
     const reply = await h2("/grow-response/" + size, "GET", undefined, undefined,
       { "accept-encoding": "identity" });
