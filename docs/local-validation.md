@@ -333,6 +333,25 @@ column includes the change to release submitted fields.
 | 128 KiB, 16 | Requests/s | 3,842 | 5,054 |
 | 128 KiB, 16 | Allocated bytes/request | 293,371 | 113,874 |
 
+#### Response field storage
+
+The session now prepares up to eight native fields on its stack for
+synchronous submission to libnghttp2. Larger blocks use a slice sized
+to the field count. The application starts the response field array with
+room for six entries to avoid growing it repeatedly for common responses.
+
+With the GET workload above (64 in flight, one session, one worker),
+the six-trial release medians were as follows.
+
+| Build | Requests/s | p99 ms | CPU µs/request | Allocated bytes/request |
+| --- | ---: | ---: | ---: | ---: |
+| `9e7cfc9` | 97,976 | 1.41 | 8.27 | 5,348 |
+| `f5b801d` | 98,884 | 1.35 | 7.87 | 5,091 |
+
+Allocated bytes fell by 4.8%. The throughput ranges overlapped.
+Repeating the 64 stalled responses with 50 custom fields each left
+zero sampled arrays or trimmed values live after GC.
+
 ## Sustained connections
 
 ### Initial macOS run at `8f845d5`
