@@ -56,6 +56,29 @@ describe Kemal::HTTP2::Stream do
     declined.input.should be_nil
   end
 
+  it "acknowledges buffered output only after copying the last byte" do
+    stream = Kemal::HTTP2::Stream.new(1, Channel(Kemal::HTTP2::Event).new)
+    output = Kemal::HTTP2::Output.new(1, "abc".to_slice, true, [{":status", "200"}])
+    stream.queue_output(output) { fail "Unexpected resume" }
+    buffer = Bytes.new(3)
+    flags = 0_u32
+    stream.provide(buffer.to_unsafe, 2, pointerof(flags)).should eq(2)
+    # Observe the acknowledgement directly, without racing a writer fiber.
+    select
+    when stream.@sent.receive
+      fail "Acknowledged a partial copy"
+    else
+    end
+    stream.provide(buffer.to_unsafe + 2, 1, pointerof(flags)).should eq(1)
+    select
+    when stream.@sent.receive
+    else
+      fail "Missing acknowledgement after the last byte"
+    end
+    buffer.should eq("abc".to_slice)
+    flags.should eq(LibKemalH2::EOF)
+  end
+
   it "resumes a deferred provider once and marks EOF on the last slice" do
     events = Channel(Kemal::HTTP2::Event).new
     stream = Kemal::HTTP2::Stream.new(1, events)

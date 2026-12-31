@@ -139,10 +139,17 @@ private class ReadSession < Kemal::HTTP2::Session
     spawn read_socket
     received = IO::Memory.new
     buffers = {4096 => Set(UInt64).new, 16_384 => Set(UInt64).new}
+    capacity = 4096
+    large_reads = 0
     while received.size < payload.size
       select
       when event = @events.receive
         input = event.as(Kemal::HTTP2::SocketInput)
+        # TCP may fragment the initial records. Only a full read upgrades
+        # the next buffer and enables a second slot.
+        input.buffer.size.should eq(capacity)
+        large_reads += 1 if capacity == 16_384
+        capacity = 16_384 if input.size == capacity
         buffers[input.buffer.size] << input.buffer.to_unsafe.address
         receive_input(input) { |bytes| received.write(bytes) }
       when timeout(3.seconds)
@@ -150,9 +157,8 @@ private class ReadSession < Kemal::HTTP2::Session
       end
     end
     received.to_slice.should eq(payload)
-    # Only a full read enables the second slot.
     buffers[4096].size.should eq(1)
-    buffers[16_384].size.should be <= 2
+    buffers[16_384].size.should eq(Math.min(large_reads, 2))
   ensure
     @read_buffers.close
     @events.close
