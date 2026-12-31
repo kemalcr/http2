@@ -13,6 +13,13 @@ const trials = Number(process.env.TRIALS || 1);
 const h2Only = process.env.H2_ONLY === "1";
 const resources = process.env.RESOURCES === "1";
 const echoBytes = Number(process.env.ECHO_BYTES || 0);
+const responseBytes = Number(process.env.RESPONSE_BYTES || 0);
+assert.ok(Number.isSafeInteger(responseBytes) && responseBytes >= 0);
+assert.ok(!echoBytes || !responseBytes, "Choose ECHO_BYTES or RESPONSE_BYTES");
+const download = responseBytes ? Buffer.alloc(responseBytes) : undefined;
+if (download) {
+  for (let i = 0; i < download.length; i++) download[i] = i % 251;
+}
 assert.ok(Number.isSafeInteger(echoBytes) && echoBytes >= 0);
 assert.ok(Number.isSafeInteger(count) && count >= concurrency);
 assert.ok(Number.isInteger(trials) && trials > 0);
@@ -24,7 +31,7 @@ const connections = new Set();
 const deadline = setTimeout(() => { console.error("Benchmark timed out"); process.exit(1); }, 180000);
 
 async function request(protocol, id, worker) {
-  const path = echoBytes ? "/copy" : `/work/${id}`;
+  const path = echoBytes ? "/copy" : download ? "/download" : `/work/${id}`;
   const method = echoBytes ? "POST" : "GET";
   const body = echoBytes ? Buffer.alloc(echoBytes, id & 255) : undefined;
   let res;
@@ -40,13 +47,14 @@ async function request(protocol, id, worker) {
     connections.add(res.socket);
     assert.equal(res.statusCode, 200);
   }
-  if (body) {
+  const expected = body ?? download;
+  if (expected) {
     let received = 0;
     for await (const chunk of res) {
-      assert.ok(chunk.equals(body.subarray(received, received + chunk.length)));
+      assert.ok(chunk.equals(expected.subarray(received, received + chunk.length)));
       received += chunk.length;
     }
-    assert.equal(received, echoBytes);
+    assert.equal(received, expected.length);
     return;
   }
   let data = "";
@@ -87,7 +95,7 @@ async function measure(protocol, trial) {
   assert.equal(latency.length, count);
   latency.sort((a, b) => a - b);
   const q = p => Number(latency[Math.ceil(count * p) - 1].toFixed(2));
-  console.log(JSON.stringify({protocol, trial, count, concurrency, echoBytes, sockets: protocol === "h2" ? sessions : connections.size,
+  console.log(JSON.stringify({protocol, trial, count, concurrency, echoBytes, responseBytes, sockets: protocol === "h2" ? sessions : connections.size,
     requestsPerSecond: Math.round(count * 1000 / elapsed), p50ms: q(.5), p95ms: q(.95), p99ms: q(.99), ...metrics}));
 }
 
