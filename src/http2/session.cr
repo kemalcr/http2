@@ -8,10 +8,8 @@ module Kemal::HTTP2
     # Only the session admits work. Workers release their own slots.
     @handlers = Atomic(Int32).new(0)
     @events = Channel(Event).new(16)
-    # The reader can fill one buffer while the session processes the
-    # other. Each SocketInput removes one slot until its callbacks finish.
-    private READ_SLOTS = 2
-    @read_buffers = Channel(Bytes).new(READ_SLOTS)
+    # Each SocketInput removes a slot until all its callbacks finish.
+    @read_buffers = Channel(Bytes).new(2)
     @stop = Channel(Nil).new
     @abort = Channel(Nil).new
     @draining = false
@@ -79,17 +77,20 @@ module Kemal::HTTP2
 
     private def read_socket
       raw = @transport.raw
-      # Grow each slot lazily after a full read. A short exchange can
-      # stay at 4 KiB even when it spans several TLS records.
+      # Keep a single buffer for short exchanges. After a full read,
+      # let the reader fill a second buffer while the session works.
       capacity = 4096
-      READ_SLOTS.times { @read_buffers.send(Bytes.empty) }
+      @read_buffers.send(Bytes.empty)
       loop do
         buffer = @read_buffers.receive
         buffer = Bytes.new(capacity) if buffer.size < capacity
         n = raw.read(buffer)
         break if n == 0
         @events.send(SocketInput.new(buffer, n))
-        capacity = 16_384 if n == capacity
+        if n == capacity && capacity == 4096
+          capacity = 16_384
+          @read_buffers.send(Bytes.empty)
+        end
       end
     rescue IO::Error | Channel::ClosedError
     ensure

@@ -138,20 +138,21 @@ private class ReadSession < Kemal::HTTP2::Session
   def check_reuse(payload)
     spawn read_socket
     received = IO::Memory.new
-    buffers = Set(UInt64).new
+    buffers = {4096 => Set(UInt64).new, 16_384 => Set(UInt64).new}
     while received.size < payload.size
       select
       when event = @events.receive
         input = event.as(Kemal::HTTP2::SocketInput)
-        buffers << input.buffer.to_unsafe.address
+        buffers[input.buffer.size] << input.buffer.to_unsafe.address
         receive_input(input) { |bytes| received.write(bytes) }
       when timeout(3.seconds)
         fail "Reader did not recover a socket buffer"
       end
     end
     received.to_slice.should eq(payload)
-    # Each of the two slots can grow once, from 4 KiB to 16 KiB.
-    buffers.size.should be <= 4
+    # Only a full read enables the second slot.
+    buffers[4096].size.should eq(1)
+    buffers[16_384].size.should be <= 2
   ensure
     @read_buffers.close
     @events.close
