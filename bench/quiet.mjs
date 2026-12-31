@@ -11,6 +11,8 @@ const origin = "https://127.0.0.1:" + Number(process.argv.at(-1));
 const tls = { ca: readFileSync(process.env.TLS_CERT), servername: "localhost" };
 const count = Number(process.env.H2_SESSIONS || 1000);
 const seconds = Number(process.env.QUIET_SECONDS || 40);
+const rounds = Number(process.env.RECOVERY_ROUNDS || 0);
+assert.ok(Number.isInteger(rounds) && rounds >= 0 && rounds <= 1000);
 assert.ok(Number.isInteger(count) && count > 0 && count <= 1000);
 assert.ok(Number.isInteger(seconds) && seconds > 0 && seconds <= 50);
 assert.equal(process.env.FORCE_GC, "0", "Set FORCE_GC=0 for the quiet intervals");
@@ -60,9 +62,12 @@ async function burst(upload = false) {
   }
 }
 
-const deadline = setTimeout(() => { console.error("Quiet benchmark timed out"); process.exit(1); }, 180000);
+const deadline = setTimeout(() => {
+  console.error("Quiet benchmark timed out");
+  process.exit(1);
+}, 80000 + (rounds || 2) * seconds * 1000);
 try {
-  const baseline = await sample("baseline", true);
+  const baseline = await sample("baseline", rounds === 0);
   for (let i = 0; i < count; i += 32) {
     await Promise.all(Array.from({ length: Math.min(32, count - i) }, async () => {
       const session = connect(origin, tls);
@@ -71,14 +76,27 @@ try {
       assert.equal(session.alpnProtocol, "h2");
     }));
   }
-  for (const phase of ["get", "upload"]) {
-    await burst(phase === "upload");
-    await sample(phase, true);
-    await sleep(seconds * 1000);
-    await sample(phase + "-quiet");
+  if (rounds) {
+    // Let automatic GC run throughout recovery, then measure live storage
+    // and verify that the same connections can grow their buffers again.
+    for (let i = 0; i <= rounds; i++) {
+      await burst(i === 0);
+      await sample("burst-" + i);
+      if (i < rounds) await sleep(seconds * 1000);
+    }
+    await sample("resumed", true);
+    await burst(true);
+    await sample("regrown", true);
+  } else {
+    for (const phase of ["get", "upload"]) {
+      await burst(phase === "upload");
+      await sample(phase, true);
+      await sleep(seconds * 1000);
+      await sample(phase + "-quiet");
+    }
+    await burst();
+    await sample("resumed", true);
   }
-  await burst();
-  await sample("resumed", true);
   await Promise.all(clients.map(session => {
     const done = once(session, "close");
     session.close();
