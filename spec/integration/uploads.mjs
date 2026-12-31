@@ -14,7 +14,10 @@ async function checkCopy(session, size, seed) {
 }
 
 export default async function uploads({ session, h2 }) {
-  // A single ongoing upload keeps the initial connection window.
+  // Neither short concurrent bodies nor a single ongoing upload should
+  // expand the shared window.
+  await Promise.all([checkCopy(session, 16384, 2), checkCopy(session, 16384, 3)]);
+  assert.ok(session.state.remoteWindowSize <= 65535);
   await checkCopy(session, 131073, 1);
   assert.ok(session.state.remoteWindowSize <= 65535);
 
@@ -126,5 +129,7 @@ export default async function uploads({ session, h2 }) {
   assert.equal(session.remoteSettings.initialWindowSize, 65535);
   assert.ok(session.state.remoteWindowSize > 65535);
   assert.ok(session.state.remoteWindowSize <= 256 * 1024);
+  await checkCopy(session, 1048577, 4);
+  assert.equal((await h2("/")).data, "HTTP/2.0");
   console.log("Early response and concurrent binary transfers passed");
 }
