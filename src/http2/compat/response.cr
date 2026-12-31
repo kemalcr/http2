@@ -27,10 +27,18 @@ module Kemal::HTTP2
       super
     end
 
-    private def install_body(pool)
+    # Match HTTP::Server::Response's initial state and install the HTTP/2
+    # body directly. The default HTTP/1 output would be discarded unused.
+    def initialize(@stream : Stream, @head : Bool, pool : BufferPool? = nil)
+      @io = IO::Memory.new(0)
+      @version = "HTTP/2.0"
+      @headers = HTTP::Headers.new
+      @status = HTTP::Status::OK
+      @wrote_headers = false
       body = Body.new(@io, @stream, @head, pool)
+      @original_output = body
+      @output = body
       body.response = self
-      @output = @original_output = body
     end
 
     private def body_output : Body

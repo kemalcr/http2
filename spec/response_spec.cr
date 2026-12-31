@@ -11,6 +11,29 @@ private def next_response_event(events)
 end
 
 describe Kemal::HTTP2::Response do
+  it "starts each response with independent headers and restores its own output on reset" do
+    events = Channel(Kemal::HTTP2::Event).new(2)
+    first = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(1, events), false)
+    second = Kemal::HTTP2::Response.new(Kemal::HTTP2::Stream.new(3, events), false)
+    original = first.output
+    first.status_code = 202
+    first.headers["X-Draft"] = "draft"
+    first.output = IO::Memory.new
+    second.version.should eq("HTTP/2.0")
+    second.status_code.should eq(200)
+    second.headers.empty?.should be_true
+    second.headers_sent?.should be_false
+    second.output.same?(original).should be_false
+    first.reset
+    first.output.same?(original).should be_true
+    first.status_code.should eq(200)
+    first.headers.empty?.should be_true
+    first.close
+    second.close
+    next_response_event(events).as(Kemal::HTTP2::Headers).id.should eq(1)
+    next_response_event(events).as(Kemal::HTTP2::Headers).id.should eq(3)
+  end
+
   it "releases a large output after the final copy and never after a cancelled copy" do
     {false, true}.each do |cancel|
       events = Channel(Kemal::HTTP2::Event).new(2)

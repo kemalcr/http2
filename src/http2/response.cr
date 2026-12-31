@@ -16,11 +16,6 @@ module Kemal::HTTP2
 
     private CONNECTION_FIELDS = {"connection", "keep-alive", "proxy-connection", "transfer-encoding", "upgrade", "te"}
 
-    def initialize(@stream : Stream, @head : Bool, pool : BufferPool? = nil)
-      super(IO::Memory.new(0), "HTTP/2.0")
-      install_body(pool)
-    end
-
     # HTTP/1.1 reuses a response for the next request. This response
     # stays bound to one stream, which can have only one final status.
     def reset : Nil
